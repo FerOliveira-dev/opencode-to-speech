@@ -65,9 +65,37 @@ const storagePattern = new RegExp(
 )
 
 const durationPattern = new RegExp(
-  String.raw`(?<![\w.,])([-+]?\d+(?:[.,]\d+)?)\s*(ms|min|s)(?!\w)`,
+  // `(?!(?:19|20)\d{2}s\b)` keeps decades such as "1990s" from becoming seconds.
+  String.raw`(?<![\w.,])(?!(?:19|20)\d{2}s\b)([-+]?\d+(?:[.,]\d+)?)\s*(ms|min|s)(?!\w)`,
   "g",
 )
+
+/** Speeds are spoken whole: `100 km/h` -> "100 quilômetros por hora". */
+const SPEEDS: Record<string, [string, string, string]> = {
+  "km/h": ["quilômetro", "quilômetros", "hora"],
+  "m/s": ["metro", "metros", "segundo"],
+}
+const speedPattern = /(?<![\w.,])(?:([-+]?\d+(?:[.,]\d+)?)\s*)?(km\/h|m\/s)(?![\p{L}\p{N}\/])/giu
+
+/** `X/<time>` is "X por <time>": `1.500/mês`, `req/s`, `MB/s`. */
+const RATE_TIMES: Record<string, string> = {
+  h: "hora", hora: "hora", min: "minuto", minuto: "minuto", s: "segundo", segundo: "segundo",
+  dia: "dia", semana: "semana", mês: "mês", mes: "mês", ano: "ano",
+}
+const RATE_LEFT: Record<string, string> = { req: "requisições", reqs: "requisições" }
+/** Without a digit or a unit on the left, `dia/mês` is a label, not a rate. */
+const RATE_COUNTABLE = new Set(["ops", "tokens", "tok", "itens", "linhas", "eventos", "mensagens", "msgs", "msg", "quadros", "frames"])
+const RATE_TOKEN = /^([^/\\\s]+)\/(h|hora|min|minuto|s|segundo|dia|semana|mês|mes|ano)$/iu
+
+function rateMatch(bare: string): RegExpExecArray | undefined {
+  const match = RATE_TOKEN.exec(bare)
+  if (!match) return undefined
+  const left = match[1]
+  const known =
+    /\d/.test(left) || left in STORAGE_UNITS || left.toLowerCase() in RATE_LEFT || RATE_COUNTABLE.has(left.toLowerCase()) ||
+    `${left}/${match[2]}`.toLowerCase() in SPEEDS
+  return known ? match : undefined
+}
 
 const versionPattern = /(?<![\w])(versão\s+)?v(\d+(?:\.\d+)*)(?![\w]|\.\d)/gi
 const rangePattern = /(\d+(?:,\d+)?)\s*[–—]\s*(\d+(?:,\d+)?)/g
@@ -86,6 +114,11 @@ function isOne(value: string): boolean {
 export function expandUnits(text: string, options: SpeechRuleOptions = {}): string {
   let out = text
 
+  out = out.replace(speedPattern, (_, number: string | undefined, unit: string) => {
+    const [singular, plural, per] = SPEEDS[unit.toLowerCase()]
+    return `${number ? `${number} ` : ""}${number && isOne(number) ? singular : plural} por ${per}`
+  })
+
   out = out.replace(storagePattern, (_, number: string, unit: string, perSecond: string | undefined) => {
     const [singular, plural] = STORAGE_UNITS[unit]
     return `${number} ${isOne(number) ? singular : plural}${perSecond ? " por segundo" : ""}`
@@ -98,6 +131,17 @@ export function expandUnits(text: string, options: SpeechRuleOptions = {}): stri
 
   out = out.replace(versionPattern, (_, prefix: string | undefined, version: string) => {
     return `${prefix ?? "versão "}${version.split(".").join(" ponto ")}`
+  })
+
+  // Whatever is left of `X/<time>` (the numbers and storage forms above already ran).
+  out = out.replace(/\S+/g, (token) => {
+    const lead = token.match(LEAD_PUNCTUATION)?.[0] ?? ""
+    const trail = token.match(TRAIL_PUNCTUATION)?.[0] ?? ""
+    const match = rateMatch(token.slice(lead.length, token.length - trail.length))
+    if (!match) return token
+    const [, left, time] = match
+    const spokenLeft = STORAGE_UNITS[left]?.[1] ?? RATE_LEFT[left.toLowerCase()] ?? left
+    return `${lead}${spokenLeft} por ${RATE_TIMES[time.toLowerCase()]}${trail}`
   })
 
   out = out.replace(/\bPT[-‑–]BR\b/gi, "português do Brasil")
@@ -176,10 +220,16 @@ const SPOKEN_WORDS = {
   internal: "intârnal",
   Contestation: "contêsteichan",
   PHPStan: "pê agá pê stén",
-  cores: "córs",
   Node: "Nôde",
   "Node.js": "Nôde",
   NVIDIA: "ênevídia",
+  JSON: "jêison",
+  README: "ridmi",
+  YAML: "iâmol",
+  PIB: "píbi",
+  ONU: "ônu",
+  ONG: "ôngui",
+  ONGs: "ôngues",
 
   // Apple nomenclature: devices, chips, systems and developer tools.
   Apple: "Épou",
@@ -237,9 +287,9 @@ const EXACT_CASE = new Set<keyof typeof SPOKEN_WORDS>([
   "REFUNDING", "COMPLETED",
   // `Mac` is a product; `MAC` is the network address and must stay an acronym.
   "Mac",
-  // Kept case-sensitive as before the table was unified, so ordinary
-  // Portuguese words such as `cores` keep their normal pronunciation.
-  "Contestation", "PHPStan", "cores",
+  "Contestation", "PHPStan",
+  // Acronyms that Brazilians say as words.
+  "PIB", "ONU", "ONG", "ONGs",
 ])
 
 interface SpokenTerm {
@@ -255,6 +305,8 @@ interface SpokenTable {
 /** Needs the digits untouched, so it runs before number normalization. */
 const BEFORE_PATTERNS: SpokenTerm[] = [
   { source: String.raw`\bSHA-(?=\d+\b)`, spoken: "SHA " },
+  // English "cores" only after a number ("12 cores"); `as cores` is the Portuguese word.
+  { source: String.raw`(?<=\d\s?)cores\b`, spoken: "córs" },
 ]
 
 /** Patterns that must win over the plain word with the same prefix. */
@@ -362,6 +414,15 @@ const UPPERCASE_WORDS = new Set([
   "PARA", "COM", "SEM", "TESTE", "TESTES", "CODIGO", "LOCAL", "BASE", "OK", "RAM",
 ])
 
+/** Short Portuguese words that show up in capitals (headings); never spelled. */
+const PORTUGUESE_CAPS = new Set([
+  "DE", "DA", "DO", "DAS", "DOS", "NA", "NO", "NAS", "NOS", "EM", "OU", "SE", "AO", "AOS",
+  "UM", "UMA", "EU", "ELE", "ELA", "SIM", "QUE", "POR", "MAS", "SER", "TER", "FIM",
+])
+
+/** Four or more letters WITH a vowel read as a word (ERRO, CRUD); these are spelled anyway. */
+const SPELLED_ACRONYMS = new Set(["INSS", "IBGE"])
+
 const HTTP_STATUS_DIGITS = ["um", "dois", "três", "quatro", "cinco"]
 
 function escapeRegExp(value: string): string {
@@ -402,6 +463,8 @@ function isSymbol(token: string): boolean {
   if (!bare) return false
   // Dates, versions and fractions are numbers, not paths.
   if (/^\d+(?:[\/.]\d+)+$/.test(bare)) return false
+  // `km/h`, `MB/s`, `1.500/mês` are rates for expandUnits, not paths.
+  if (rateMatch(bare)) return false
   if (/[/\\~]/.test(bare)) return true
   const dot = bare.lastIndexOf(".")
   return dot > 0 && FILE_EXTENSIONS.has(bare.slice(dot + 1).toLowerCase())
@@ -488,11 +551,14 @@ export function applySpeechRules(text: string, options: SpeechRuleOptions = {}):
     out = applyTerms(out, AFTER_NORMALIZATION_EXACT)
     out = applyTerms(out, AFTER_NORMALIZATION)
 
+    // `u` flag: accented capitals (ATENÇÃO) are letters, so they never match as acronyms.
     out = out.replace(
-      /(?<![\w/.-])[A-Z]{2,8}(?![\w/-]|\.[A-Za-z0-9])/g,
+      /(?<![\p{L}\p{N}_/.-])[A-Z]{2,8}(?![\p{L}\p{N}_/-]|\.[\p{L}\p{N}])/gu,
       (word) => {
-        if (UPPERCASE_WORDS.has(word)) return word
+        if (UPPERCASE_WORDS.has(word) || PORTUGUESE_CAPS.has(word)) return word
         if (word.length >= 6 && /^[A-F]+$/.test(word)) return word
+        // Portuguese words always have a vowel; HTML, SMTP, CNPJ, LGPD do not.
+        if (word.length >= 4 && /[AEIOU]/.test(word) && !SPELLED_ACRONYMS.has(word)) return word
         return spellLetters(word)
       },
     )
