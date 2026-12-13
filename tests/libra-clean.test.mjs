@@ -50,7 +50,7 @@ test("tts-normalize writes dates, money and numbers in pt-BR", () => {
 test("paths are spoken as words, English terms keep their hint", () => {
   assert.equal(
     cleanForSpeech("Arquivos `src/tts.ts`, `src/pocket.ts` e `src/voice.ts` revisados."),
-    "Arquivos tts, pocket e voice revisados.",
+    "Arquivos sórs, tts, ts, sórs, pocket, ts e sórs, voice, ts revisados.",
   )
   assert.equal(cleanForSpeech("Salvei em ~/Downloads/sample.wav. Pode ouvir."), "Salvei em sample. Pode ouvir.")
   assert.equal(cleanForSpeech("Está na branch fix/manual-sync, sem deploy."), "Está na bréntch fix manual sínc, sem diplói.")
@@ -78,42 +78,77 @@ test("line breaks become full stops without duplicating punctuation", () => {
   assert.deepEqual(splitForSpeech("Primeira linha\nsegunda linha."), ["Primeira linha.", "segunda linha."])
 })
 
-test("hexadecimal hashes in inline code are spelled before number normalization", () => {
-  assert.equal(
-    cleanForSpeech("Integrado e publicado, no commit `9a29792`."),
-    "Integrado e publicado, no co mit nove, a, dois, nove, sete, nove, dois.",
-  )
-  assert.equal(cleanForSpeech("Publicado: `9A29792`."), "Publicado: nove, a, dois, nove, sete, nove, dois.")
-  assert.equal(cleanForSpeech("`1234567`"), "um, dois, três, quatro, cinco, seis, sete")
-  assert.equal(cleanForSpeech("`abcdefa`"), "a, bê, cê, dê, ê, éfe, a")
-  assert.equal(cleanForSpeech("``9a29792``"), "nove, a, dois, nove, sete, nove, dois")
-  for (const length of [40, 64]) {
-    const hash = "0".repeat(length)
-    assert.equal(cleanForSpeech(`\`${hash}\``), Array(length).fill("zero").join(", "))
-  }
-  assert.deepEqual(splitForSpeech("Publicado: `9a29792`."), ["Publicado: nove, a, dois, nove, sete, nove, dois."])
+test("inline code is read as words, lowercase, with separators as pauses", () => {
+  assert.equal(cleanForSpeech("`~/.env`"), "env")
+  assert.equal(cleanForSpeech("o `a-b_c.d/e` final"), "o a, b, c, d, e final")
+  assert.equal(cleanForSpeech("`9a29792 extra`"), cleanForSpeech("9a29792 extra"))
 })
 
-test("hash spelling leaves plain text, other inline code and Markdown stripping unchanged", () => {
-  assert.equal(stripMarkdown("Publicado: `9a29792`."), "Publicado: 9a29792.")
+test("hyphenated accented words in plain text are not touched by camel splitting", () => {
+  assert.equal(cleanForSpeech("o pré-processamento é bom"), "o pré-processamento é bom")
+  assert.equal(cleanForSpeech("pré-processamento de dados"), "pré-processamento de dados")
+  assert.equal(cleanForSpeech("o pré-aquecimento funciona"), "o pré-aquecimento funciona")
+  assert.equal(cleanForSpeech("o auto-atendimento abriu"), "o auto-atendimento abriu")
+  assert.equal(cleanForSpeech("o anti-vírus atualizou"), "o anti-vírus atualizou")
+})
+
+test("camelCase identifiers are spoken as words, inline and in plain text", () => {
+  assert.equal(cleanForSpeech("o `cleanForSpeech` novo"), "o clean for speech novo")
+  assert.equal(cleanForSpeech("o cleanForSpeech novo"), "o clean for speech novo")
+  assert.equal(cleanForSpeech("o `applySpeechRules` novo"), "o apply speech rules novo")
+  assert.equal(cleanForSpeech("o `getCPU` novo"), "o get cêpêu novo")
+  assert.equal(cleanForSpeech("o getCPU novo"), "o get cêpêu novo")
+  assert.equal(cleanForSpeech("o `parse2JSON` novo"), "o parse2 jêison novo")
+  assert.equal(cleanForSpeech("o `iPhone` novo"), "o aifôun novo")
+  assert.equal(cleanForSpeech("o `MacBook` novo"), "o méqui búqui novo")
+  assert.equal(cleanForSpeech("a `ARMv7` placa"), "a a érre ême vê sete placa")
+})
+
+test("lowercased inline code still matches the exact-case pronunciations from the list", () => {
+  assert.equal(cleanForSpeech("O `CPU` responde."), "O cêpêu responde.")
+  assert.equal(cleanForSpeech("o `id` é 42."), "o i dê é quarenta e dois.")
+  assert.equal(cleanForSpeech("a `mac` está ok"), "a méqui está ok")
+  assert.equal(cleanForSpeech("o `PR` foi aberto"), "o pê érre foi aberto")
+  assert.equal(cleanForSpeech("o `gpu` é bom"), "o gêpêu é bom")
+  assert.equal(cleanForSpeech("a `ong` local"), "a ôngui local")
+  assert.equal(cleanForSpeech("o `e2e` passou"), "o é dois é passou")
+  assert.equal(cleanForSpeech("o `wav` toca"), "o uêiv toca")
+  assert.equal(cleanForSpeech("o `CPU-ID` final"), "o cêpêu, i dê final")
+})
+
+test("a whole hexadecimal inline code span is a commit hash and is dropped", () => {
+  assert.equal(cleanForSpeech("Integrado e publicado, no commit `9a29792`."), "Integrado e publicado, no co mit.")
+  assert.equal(cleanForSpeech("Publicado: `9A29792`."), "Publicado.")
+  assert.equal(cleanForSpeech("`1234567`"), "")
+  assert.equal(cleanForSpeech("`abcdefa`"), "")
+  assert.equal(cleanForSpeech("``9a29792``"), "")
+  for (const length of [40, 64]) {
+    const hash = "0".repeat(length)
+    assert.equal(cleanForSpeech(`\`${hash}\``), "")
+  }
+  assert.deepEqual(splitForSpeech("Publicado: `9a29792`."), ["Publicado."])
+})
+
+test("plain hashes are unchanged and non-hash inline code is lowercased before speech", () => {
+  assert.equal(stripMarkdown("Publicado: `9a29792`."), "Publicado: .")
   for (const text of ["9a29792", "1234567", "abcdefa"]) {
     assert.equal(cleanForSpeech(text), normalizeForSpeech(text))
   }
-  for (const text of ["abc123", "g123456", "9a29792 extra", "a".repeat(65)]) {
-    assert.equal(cleanForSpeech(`\`${text}\``), cleanForSpeech(text))
+  for (const text of ["g123456", "9a29792 extra", "abc12", "hello world"]) {
+    assert.equal(cleanForSpeech(`\`${text}\``), cleanForSpeech(text.toLowerCase()))
   }
   assert.equal(cleanForSpeech("'9a29792'"), cleanForSpeech(stripMarkdown("'9a29792'")))
   assert.equal(cleanForSpeech("\\`9a29792\\`"), "`9a29792`")
-  assert.equal(cleanForSpeech("`9a29792`", "en-US"), cleanForSpeech("9a29792", "en-US"))
-  assert.equal(cleanForSpeech("**Publicado: `9a29792`.**"), "Publicado: nove, a, dois, nove, sete, nove, dois.")
+  assert.equal(cleanForSpeech("`9a29792`", "en-US"), "")
+  assert.equal(cleanForSpeech("**Publicado: `9a29792`.**"), "Publicado.")
 })
 
 test("technical terms use their curated spoken forms after normalization", () => {
-  assert.equal(cleanForSpeech("Node e Node.js."), "Nôde e Nôde.")
+  assert.equal(cleanForSpeech("Node e Node.js."), "nôde e nôde.")
   assert.equal(cleanForSpeech("GitHub"), "guitirrâbe")
   assert.equal(cleanForSpeech("git e Git."), "guiti e guiti.")
   assert.equal(cleanForSpeech("Git e GitHub."), "guiti e guitirrâbe.")
-  assert.equal(cleanForSpeech("Hugging Face"), "Râguim Feice")
+  assert.equal(cleanForSpeech("Hugging Face"), "râguim feice")
   assert.equal(cleanForSpeech("Python"), "páitom")
   assert.equal(cleanForSpeech("PyTorch"), "paitórti")
   assert.equal(cleanForSpeech("model"), "mó dêl")
@@ -127,20 +162,20 @@ test("technical terms use their curated spoken forms after normalization", () =>
   assert.equal(cleanForSpeech("commit e Commit."), "co mit e co mit.")
   assert.equal(cleanForSpeech("SHA e sha."), "chá e chá.")
   assert.equal(cleanForSpeech("SHA-256"), "chá duzentos e cinquenta e seis")
-  assert.equal(cleanForSpeech("`SHA-256`"), "chá duzentos e cinquenta e seis")
+  assert.equal(cleanForSpeech("`SHA-256`"), "chá, duzentos e cinquenta e seis")
   assert.equal(cleanForSpeech("sha-512"), "chá quinhentos e doze")
   assert.equal(
     cleanForSpeech("Node.js com .venv, PyTorch, model, codec, tokenizer e CMake + C++ compiler."),
-    "Nôde com venvi, paitórti, mó dêl, códec, toquenáizer e cê mêique mais cê mais mais compiler.",
+    "nôde com venvi, paitórti, mó dêl, códec, toquenáizer e cê mêique mais cê mais mais compiler.",
   )
   assert.equal(cleanForSpeech("PyTorch/MLX."), "paitórti ême éle chiz.")
 })
 
-test("published setup reply expands the SHA number without changing existing pronunciations", () => {
+test("published setup reply drops the commit hash without changing existing pronunciations", () => {
   const text = "**Integrado e publicado**, no commit `9a29792`.\n\nAgora o setup baixa o Whisper pronto, verifica o SHA-256 e testa a GPU antes de ativá-lo. **Não compila nem exige CUDA Toolkit.** Também mostra porcentagem, tamanho e velocidade dos downloads."
   assert.equal(
     cleanForSpeech(text),
-    "Integrado e publicado, no co mit nove, a, dois, nove, sete, nove, dois.\n\nAgora o sé tâp baixa o Whisper pronto, verifica o chá duzentos e cinquenta e seis e testa a gêpêu antes de ativá-lo. Não compila nem exige CUDA tôlquite. Também mostra porcentagem, tamanho e velocidade dos downloads.",
+    "Integrado e publicado, no co mit.\n\nAgora o sé tâp baixa o Whisper pronto, verifica o chá duzentos e cinquenta e seis e testa a gêpêu antes de ativá-lo. Não compila nem exige CUDA tôlquite. Também mostra porcentagem, tamanho e velocidade dos downloads.",
   )
   const chunks = splitForSpeech(text)
   for (const chunk of chunks) assert.equal(cleanForSpeech(chunk), chunk)
@@ -159,8 +194,8 @@ test("processor architectures spell initials, preserve word parts and write numb
     ["ARM", "a érre ême"],
     ["ARM32", "a érre ême trinta e dois"],
     ["ARM64", "a érre ême sessenta e quatro"],
-    ["AArch64", "a Arch sessenta e quatro"],
-    ["AArch32", "a Arch trinta e dois"],
+    ["AArch64", "a arch sessenta e quatro"],
+    ["AArch32", "a arch trinta e dois"],
     ["ARMv7l", "a érre ême vê sete éle"],
     ["ARMv7", "a érre ême vê sete"],
     ["ARMv8", "a érre ême vê oito"],
@@ -171,29 +206,33 @@ test("processor architectures spell initials, preserve word parts and write numb
     ["riscv64", "rísqui vê sessenta e quatro"],
     ["MIPS", "ême i pê ésse"],
     ["mips64el", "ême i pê ésse sessenta e quatro ê éle"],
-    ["PowerPC", "Power pê cê"],
-    ["PowerPC64LE", "Power pê cê sessenta e quatro éle ê"],
+    ["PowerPC", "power pê cê"],
+    ["PowerPC64LE", "power pê cê sessenta e quatro éle ê"],
     ["PPC64LE", "pê pê cê sessenta e quatro éle ê"],
     ["SPARC", "ésse pê a érre cê"],
     ["sparc64", "ésse pê a érre cê sessenta e quatro"],
     ["s390x", "ésse trezentos e noventa chiz"],
-    ["LoongArch", "LoongArch"],
-    ["LoongArch32", "LoongArch trinta e dois"],
-    ["LoongArch64", "LoongArch sessenta e quatro"],
+    ["LoongArch", "loongarch"],
+    ["LoongArch32", "loongarch trinta e dois"],
+    ["LoongArch64", "loongarch sessenta e quatro"],
   ]
   for (const [name, expected] of cases) {
     assert.equal(cleanForSpeech(name), expected, name)
-    assert.equal(cleanForSpeech(`\`${name}\``), expected, `inline ${name}`)
+    // With separators the inline span is already split into words, so only
+    // names without them are equivalent to the lowercase plain form.
+    if (!/[/_.\-]/.test(name)) {
+      assert.equal(cleanForSpeech(`\`${name}\``), cleanForSpeech(name.toLowerCase()), `inline ${name}`)
+    }
     assert.equal(cleanForSpeech(`${name}.`), `${expected}.`, `punctuation ${name}`)
     assert.equal(cleanForSpeech(expected), expected, `second pass ${name}`)
   }
   assert.equal(cleanForSpeech("Linux ARM64 permanece sem pacote suportado."), "Linux a érre ême sessenta e quatro permanece sem pacote suportado.")
-  assert.equal(cleanForSpeech("ARM64", "en-US"), cleanForSpeech("`ARM64`", "en-US"))
+  assert.equal(cleanForSpeech("`ARM64`", "en-US"), "arm64")
 })
 
 test("Portuguese corrections require an explicitly Portuguese language", () => {
-  const text = "Node e Node.js, setup, commit, SHA-256, ARM64, RISC-V e `9a29792`."
-  const expected = "Nôde e Nôde, sé tâp, co mit, chá duzentos e cinquenta e seis, a érre ême sessenta e quatro, rísqui vê e nove, a, dois, nove, sete, nove, dois."
+  const text = "Node e Node.js, setup, commit, SHA-256, ARM64, RISC-V e o hash `9a29792`."
+  const expected = "nôde e nôde, sé tâp, co mit, chá duzentos e cinquenta e seis, a érre ême sessenta e quatro, rísqui vê e o hash."
   for (const language of ["pt", "pt-BR", "pt-PT", "PT", "PT-br", "pt_BR", " pt "]) {
     assert.equal(cleanForSpeech(text, language), expected, language)
     assert.deepEqual(splitForSpeech(text, 320, language), [expected], language)
@@ -202,7 +241,7 @@ test("Portuguese corrections require an explicitly Portuguese language", () => {
 
 test("Apple nomenclature reaches the speech pipeline without undefined", () => {
   assert.equal(cleanForSpeech("Rosetta 2 no M1"), "rozêta dois no éme um")
-  assert.equal(cleanForSpeech("O MacBook usa Apple Silicon, macOS e SwiftUI."), "O méqui búqui usa Épou sílicom, méqui ôés e suífti iu ái.")
+  assert.equal(cleanForSpeech("O MacBook usa Apple Silicon, macOS e SwiftUI."), "O méqui búqui usa épou sílicom, méqui ôés e suífti iu ái.")
   assert.equal(cleanForSpeech("A IA respondeu."), "A i á respondeu.")
   assert.doesNotMatch(cleanForSpeech("IA, ID e iOS"), /undefined/)
 })
@@ -224,8 +263,8 @@ test("other languages never receive manual Portuguese pronunciation or preproces
 })
 
 test("auto preserves numbers and identifiers for language detection without Portuguese fallback", () => {
-  const text = "**Node.js**, `SHA-256`, `ARM64`, `9a29792`, 256 and 3 GB."
-  const expected = "Node.js, SHA-256, ARM64, 9a29792, 256 and 3 GB."
+  const text = "**Node.js** and 256 and 3 GB."
+  const expected = "Node.js and 256 and 3 GB."
   for (const language of ["auto", "", "AUTO"]) {
     assert.equal(cleanForSpeech(text, language), expected)
     assert.equal(normalizeForSpeech("Node.js SHA-256 ARM64 256", language), "Node.js SHA-256 ARM64 256")

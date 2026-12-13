@@ -5,7 +5,7 @@ import { marked, type Token } from "marked"
 import { initSync } from "../tools/tts-normalize/tts_normalize.js"
 import { synthesizePocket } from "./pocket"
 import type { TtsSettings } from "./settings"
-import { applyBeforeNormalization, applySpeechRules, expandArchitectures, expandSymbols, expandUnits, speakCharacter } from "./speech-rules"
+import { applyBeforeNormalization, applySpeechRules, codeSpanCasing, expandArchitectures, expandSymbols, expandUnits, splitCamelWords } from "./speech-rules"
 
 /**
  * Text normalization is delegated to tts-normalize (MIT, WebAssembly), the
@@ -22,13 +22,7 @@ function wasmPath(): string {
 
 const normalizer = initSync(readFileSync(wasmPath()))
 
-/** Only a whole hexadecimal inline-code span is treated as a spoken hash. */
-function spellInlineHash(text: string): string {
-  if (!/^[a-f\d]{7,64}$/i.test(text)) return text
-  return [...text.toLowerCase()].map(speakCharacter).join(", ")
-}
-
-function collect(tokens: Token[], out: string[], spellHashes: boolean): void {
+function collect(tokens: Token[], out: string[]): void {
   for (const token of tokens) {
     switch (token.type) {
       case "space":
@@ -42,47 +36,60 @@ function collect(tokens: Token[], out: string[], spellHashes: boolean): void {
       case "def":
       case "image":
         break
+      // Inline code is read as words: lowercase it, then every separator
+      // (slash, dash, underscore, dot) becomes a pause. A whole hexadecimal
+      // span is a commit hash: data, not speech, and is dropped.
+      case "codespan": {
+        if (typeof token.text === "string" && !/^[0-9a-f]{7,64}$/i.test(token.text)) {
+          const words = token.text
+            .split(/[/_.\-]+/)
+            .map((word) => codeSpanCasing(word))
+            .filter(Boolean)
+            .join(", ")
+          if (words) out.push(words)
+        }
+        break
+      }
       case "list":
         for (const item of token.items) {
-          collect(item.tokens, out, spellHashes)
+          collect(item.tokens, out)
           out.push("\n\n")
         }
         break
       case "paragraph":
       case "heading":
       case "blockquote":
-        if ("tokens" in token && token.tokens) collect(token.tokens, out, spellHashes)
+        if ("tokens" in token && token.tokens) collect(token.tokens, out)
         else if ("text" in token && typeof token.text === "string") out.push(token.text)
         out.push("\n")
         break
       case "br":
         out.push("\n")
         break
-      case "codespan":
-        out.push(spellHashes ? spellInlineHash(token.text) : token.text)
-        break
       default:
-        if ("tokens" in token && token.tokens) collect(token.tokens, out, spellHashes)
+        if ("tokens" in token && token.tokens) collect(token.tokens, out)
         else if ("text" in token && typeof token.text === "string") out.push(token.text)
     }
   }
 }
 
-function markdownProse(text: string, spellHashes: boolean): string {
+function markdownProse(text: string): string {
   const tokens = marked.lexer(text.replace(/\r\n?/g, "\n"), { gfm: true })
   const out: string[] = []
-  collect(tokens, out, spellHashes)
-  return out
+  collect(tokens, out)
+  const prose = out
     .join("")
     .replace(/[ \t]+/g, " ")
     .replace(/ *\n */g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim()
+  // camelCase identifiers become words before any pronunciation rule runs.
+  return splitCamelWords(prose)
 }
 
 /** Markdown in, plain prose out. No spoken labels are added. */
 export function stripMarkdown(text: string): string {
-  return markdownProse(text, false)
+  return markdownProse(text)
 }
 
 /** Only an explicitly Portuguese locale enables the manual PT-BR layer. */
@@ -118,7 +125,7 @@ function addLineBreakPauses(text: string): string {
  */
 export function cleanForSpeech(text: string, language = "pt-BR"): string {
   const portuguese = isPortuguese(language)
-  const prose = addLineBreakPauses(markdownProse(text, portuguese))
+  const prose = addLineBreakPauses(markdownProse(text))
   if (!portuguese) return normalizeForSpeech(prose, language).trim()
   const prepared = applyBeforeNormalization(prose)
   return applySpeechRules(normalizeForSpeech(expandUnits(expandSymbols(expandArchitectures(prepared))), language))

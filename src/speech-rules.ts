@@ -212,7 +212,7 @@ const SPOKEN_WORDS = {
   large: "lárdji",
   Python: "páitom",
   R2: "érre dois",
-  "Hugging Face": "Râguim Feice",
+  "Hugging Face": "râguim feice",
   Releases: "rilíssis",
   venv: "venvi",
   cpp: "cê pê pê",
@@ -220,8 +220,8 @@ const SPOKEN_WORDS = {
   internal: "intârnal",
   Contestation: "contêsteichan",
   PHPStan: "pê agá pê stén",
-  Node: "Nôde",
-  "Node.js": "Nôde",
+  Node: "nôde",
+  "Node.js": "nôde",
   NVIDIA: "ênevídia",
   JSON: "jêison",
   README: "ridmi",
@@ -232,14 +232,14 @@ const SPOKEN_WORDS = {
   ONGs: "ôngues",
 
   // Apple nomenclature: devices, chips, systems and developer tools.
-  Apple: "Épou",
+  Apple: "épou",
   Mac: "méqui",
   MacBook: "méqui búqui",
   iMac: "ai méqui",
   iPhone: "aifôun",
   iPad: "aipédi",
-  "Apple Watch": "Épou uótch",
-  "Apple Silicon": "Épou sílicom",
+  "Apple Watch": "épou uótch",
+  "Apple Silicon": "épou sílicom",
   AirPods: "ér póds",
   "Vision Pro": "víjan pró",
   M1: "éme um",
@@ -351,6 +351,55 @@ const caseInsensitiveWords = (Object.keys(SPOKEN_WORDS) as (keyof typeof SPOKEN_
   .sort((a, b) => b.length - a.length)
   .map(spokenWord)
 
+/** Stored casing for every exact-case key, looked up in lowercase. */
+const EXACT_CASE_BY_LOWER = new Map([...EXACT_CASE].map((key) => [key.toLowerCase(), key]))
+
+/** Curated terms, in lowercase: never split by camel-case rules. */
+const SPOKEN_LOWER = new Set(Object.keys(SPOKEN_WORDS).map((key) => key.toLowerCase()))
+
+/**
+ * One word, ready for speech: exact-case keys (`CPU`, `ID`, `Mac`) keep their
+ * stored casing, curated terms (`iPhone`, `MacBook`) keep their original
+ * casing, and camelCase words are split at the lowercase-to-uppercase
+ * boundary and lowercased.
+ */
+function camelWord(word: string): string {
+  const lower = word.toLowerCase()
+  const exact = EXACT_CASE_BY_LOWER.get(lower)
+  if (exact) return exact
+  if (SPOKEN_LOWER.has(lower)) return word
+  if (!/^[a-z]/.test(word) || !/[a-z0-9][A-Z]/.test(word)) return lower
+  return word
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/\s+/)
+    .map((part) => EXACT_CASE_BY_LOWER.get(part.toLowerCase()) ?? part.toLowerCase())
+    .join(" ")
+}
+
+/**
+ * Inline code is lowercased before speech, but exact-case keys such as
+ * `CPU`, `ID` and `Mac` only match in their stored casing, and curated
+ * terms must keep their spelling.
+ */
+export function codeSpanCasing(text: string): string {
+  return text
+    .split(/\s+/)
+    .map(camelWord)
+    .join(" ")
+    .trim()
+}
+
+/**
+ * camelCase identifiers are spoken as words, in every language. Curated
+ * terms stay whole, and words that start uppercase (ARMv7, HTTPServer,
+ * PyTorch) are left for the acronym and architecture rules. Runs include
+ * accented letters, so the `pr` of `pré` is never treated as a word.
+ */
+export function splitCamelWords(text: string): string {
+  return text.replace(/(?<![\p{L}\p{N}])[a-z][\p{L}\p{N}]*/gu, camelWord)
+}
+
 const BEFORE_NORMALIZATION = compileTerms(BEFORE_PATTERNS, "gi")
 const AFTER_NORMALIZATION = compileTerms([...AFTER_PATTERNS, ...caseInsensitiveWords], "gi")
 const AFTER_NORMALIZATION_EXACT = compileTerms(caseSensitiveWords, "g")
@@ -363,7 +412,7 @@ export const LETTER_NAMES: Record<string, string> = Object.fromEntries(
   ]),
 )
 
-/** Spoken digits, shared by hash spelling in the TTS entry point. */
+/** Spoken digits, used to spell numbers inside acronyms and architectures. */
 export const DIGIT_NAMES: Record<string, string> = {
   "0": "zero", "1": "um", "2": "dois", "3": "três", "4": "quatro",
   "5": "cinco", "6": "seis", "7": "sete", "8": "oito", "9": "nove",
@@ -374,7 +423,7 @@ export function speakCharacter(character: string): string {
   return DIGIT_NAMES[character] ?? LETTER_NAMES[character.toUpperCase()] ?? character
 }
 
-/** Single spelling routine for acronyms, architectures and hashes. */
+/** Single spelling routine for acronyms and architecture initials. */
 export function spellLetters(text: string): string {
   return [...text].map(speakCharacter).join(" ")
 }
@@ -384,9 +433,9 @@ const architecturePattern = /(?<![\p{L}\p{N}_/\\.-])(?:x86(?:[_-](?:32|64))?|x(?
 
 /** Word parts that are names, not initials, inside an architecture. */
 const ARCHITECTURE_WORDS: Record<string, string> = {
-  powerpc: "Power pê cê",
-  aarch: "a Arch",
-  loongarch: "LoongArch",
+  powerpc: "power pê cê",
+  aarch: "a arch",
+  loongarch: "loongarch",
   risc: "rísqui",
   riscv: "rísqui vê",
 }
