@@ -50,15 +50,65 @@ test("tts-normalize writes dates, money and numbers in pt-BR", () => {
 test("paths are spoken as words, English terms keep their hint", () => {
   assert.equal(
     cleanForSpeech("Arquivos `src/tts.ts`, `src/pocket.ts` e `src/voice.ts` revisados."),
-    "Arquivos sórs, tts, ts, sórs, pocket, ts e sórs, voice, ts revisados.",
+    "Arquivos tts, pocket e voice revisados.",
   )
   assert.equal(cleanForSpeech("Salvei em ~/Downloads/sample.wav. Pode ouvir."), "Salvei em sample. Pode ouvir.")
   assert.equal(cleanForSpeech("Está na branch fix/manual-sync, sem deploy."), "Está na bréntch fix manual sínc, sem diplói.")
   assert.equal(cleanForSpeech("O arquivo tests/speech-rules.test.mjs foi alterado."), "O arquivo speech rules test foi alterado.")
   assert.equal(cleanForSpeech("Veja [docs](https://example.com/docs) e pronto."), "Veja docs e pronto.")
-  assert.equal(cleanForSpeech("Use src/components na explicação."), "Use sórs components na explicação.")
+  assert.equal(cleanForSpeech("Use src/components na explicação."), "Use components na explicação.")
   assert.equal(cleanForSpeech("a<=2 e a>=1. a!=b."), "a menor ou igual a 2 e a maior ou igual a 1. a diferente de b.")
   assert.equal(cleanForSpeech("Ok ✅ feito 🚀 agá_emoji."), "Ok ✅ feito 🚀 agá_emoji.")
+})
+
+test("dotfiles are spoken by name only, directories and the leading dot are silent", () => {
+  assert.equal(cleanForSpeech("/var/www/html/.htaccess"), "agá tê áquices")
+  assert.equal(cleanForSpeech("o /var/www/html/.htaccess novo"), "o agá tê áquices novo")
+  assert.equal(cleanForSpeech("o `/var/www/html/.htaccess` novo"), "o agá tê áquices novo")
+  assert.equal(cleanForSpeech("o .gitignore novo"), "o guiti ignór novo")
+  assert.equal(cleanForSpeech("o `.env` novo"), "o env novo")
+})
+
+test("directories keep only the last segment, files keep only the name", () => {
+  assert.equal(cleanForSpeech("/var/www/html"), "agá tê ême éle")
+  assert.equal(cleanForSpeech("/usr/local/bin/node"), "nôde")
+  assert.equal(cleanForSpeech("/home/fernando/Projetos/opencode-plugin-voice"), "opencode plâguin voice")
+  assert.equal(cleanForSpeech("/var/www/html/index.html"), "index")
+  assert.equal(cleanForSpeech("src/userProfile.tsx"), "user profile")
+  assert.equal(cleanForSpeech("~/.config/opencode/opencode.json"), "opencode")
+})
+
+test("routes read every segment, parameters included", () => {
+  assert.equal(cleanForSpeech("/api/users/:id"), "api users i dê")
+  assert.equal(cleanForSpeech("/api/users/{userId}"), "api users user i dê")
+  assert.equal(cleanForSpeech("/api/users/[id]"), "api users i dê")
+  assert.equal(cleanForSpeech("GET /v1/users/{userId}"), "GET versão um users user i dê")
+  assert.equal(cleanForSpeech("users/:id"), "users i dê")
+  assert.equal(cleanForSpeech("/api/users.json"), "users")
+})
+
+test("www inside a spoken segment is spelled out", () => {
+  assert.equal(cleanForSpeech("/var/www"), "dáblio dáblio dáblio")
+  assert.equal(cleanForSpeech("GET /www/dashboard"), "GET dáblio dáblio dáblio dashboard")
+})
+
+test("URLs keep the last path segment; host, query and fragment are silent", () => {
+  assert.equal(cleanForSpeech("https://example.com/docs"), "docs")
+  assert.equal(cleanForSpeech("https://example.com/docs/index.html?x=1#top"), "index")
+  assert.equal(cleanForSpeech("www.example.com/docs"), "docs")
+  assert.equal(cleanForSpeech("https://example.com"), "")
+})
+
+test("dates, versions, fractions, rates and slash words are never paths", () => {
+  assert.equal(cleanForSpeech("10/12/2026"), "dez de dezembro de dois mil e vinte e seis")
+  assert.equal(cleanForSpeech("v1.2.3"), "versão um ponto dois ponto três")
+  assert.equal(cleanForSpeech("3/4"), "três quartos")
+  assert.equal(cleanForSpeech("100 km/h"), "cem quilômetros por hora")
+  assert.equal(cleanForSpeech("MB/s"), "megabytes por segundo")
+  assert.equal(cleanForSpeech("dia/mês"), "dia mês")
+  assert.equal(cleanForSpeech("dez/2026"), "dez dois mil e vinte e seis")
+  assert.equal(cleanForSpeech("e/ou"), "e ou")
+  assert.equal(cleanForSpeech("and/or"), "and or")
 })
 
 test("splitForSpeech keeps paragraphs separate and drops table/code", () => {
@@ -78,10 +128,24 @@ test("line breaks become full stops without duplicating punctuation", () => {
   assert.deepEqual(splitForSpeech("Primeira linha\nsegunda linha."), ["Primeira linha.", "segunda linha."])
 })
 
+test("inline file names follow the path rule, extensions are never spoken", () => {
+  assert.equal(cleanForSpeech("o `speech-rules.ts` novo"), "o speech rules novo")
+  assert.equal(cleanForSpeech("o `tts.ts` novo"), "o tts novo")
+  assert.equal(cleanForSpeech("o `src/tts.ts` final"), "o tts final")
+})
+
 test("inline code is read as words, lowercase, with separators as pauses", () => {
   assert.equal(cleanForSpeech("`~/.env`"), "env")
-  assert.equal(cleanForSpeech("o `a-b_c.d/e` final"), "o a, b, c, d, e final")
+  assert.equal(cleanForSpeech("o `a-b_c.d` final"), "o a, b, c, d final")
   assert.equal(cleanForSpeech("`9a29792 extra`"), cleanForSpeech("9a29792 extra"))
+})
+
+test("units and versions inside inline code keep their spoken form", () => {
+  assert.equal(cleanForSpeech("A taxa é `Kb/s`."), "A taxa é kilobits por segundo.")
+  assert.equal(cleanForSpeech("`Kb`"), "kilobit")
+  assert.equal(cleanForSpeech("`64 Kb/s`"), "sessenta e quatro kilobits por segundo")
+  assert.equal(cleanForSpeech("`100 Mbps` e `v2.1`"), "cem megabits por segundo e versão dois ponto um")
+  assert.equal(cleanForSpeech("`Mbps`"), "megabits por segundo")
 })
 
 test("hyphenated accented words in plain text are not touched by camel splitting", () => {
@@ -101,7 +165,6 @@ test("camelCase identifiers are spoken as words, inline and in plain text", () =
   assert.equal(cleanForSpeech("o `parse2JSON` novo"), "o parse2 jêison novo")
   assert.equal(cleanForSpeech("o `iPhone` novo"), "o aifôun novo")
   assert.equal(cleanForSpeech("o `MacBook` novo"), "o méqui búqui novo")
-  assert.equal(cleanForSpeech("a `ARMv7` placa"), "a a érre ême vê sete placa")
 })
 
 test("lowercased inline code still matches the exact-case pronunciations from the list", () => {
@@ -181,58 +244,9 @@ test("published setup reply drops the commit hash without changing existing pron
   for (const chunk of chunks) assert.equal(cleanForSpeech(chunk), chunk)
 })
 
-test("processor architectures spell initials, preserve word parts and write numbers in full", () => {
-  const cases = [
-    ["x86", "chiz oitenta e seis"],
-    ["x86_64", "chiz oitenta e seis, sessenta e quatro"],
-    ["x86-32", "chiz oitenta e seis, trinta e dois"],
-    ["x64", "chiz sessenta e quatro"],
-    ["AMD64", "a ême dê sessenta e quatro"],
-    ["i386", "i trezentos e oitenta e seis"],
-    ["i686", "i seiscentos e oitenta e seis"],
-    ["IA-64", "i a sessenta e quatro"],
-    ["ARM", "a érre ême"],
-    ["ARM32", "a érre ême trinta e dois"],
-    ["ARM64", "a érre ême sessenta e quatro"],
-    ["AArch64", "a arch sessenta e quatro"],
-    ["AArch32", "a arch trinta e dois"],
-    ["ARMv7l", "a érre ême vê sete éle"],
-    ["ARMv7", "a érre ême vê sete"],
-    ["ARMv8", "a érre ême vê oito"],
-    ["ARMv8.1", "a érre ême vê oito ponto um"],
-    ["armhf", "a érre ême agá éfe"],
-    ["RISC-V", "rísqui vê"],
-    ["RISC", "rísqui"],
-    ["riscv64", "rísqui vê sessenta e quatro"],
-    ["MIPS", "ême i pê ésse"],
-    ["mips64el", "ême i pê ésse sessenta e quatro ê éle"],
-    ["PowerPC", "power pê cê"],
-    ["PowerPC64LE", "power pê cê sessenta e quatro éle ê"],
-    ["PPC64LE", "pê pê cê sessenta e quatro éle ê"],
-    ["SPARC", "ésse pê a érre cê"],
-    ["sparc64", "ésse pê a érre cê sessenta e quatro"],
-    ["s390x", "ésse trezentos e noventa chiz"],
-    ["LoongArch", "loongarch"],
-    ["LoongArch32", "loongarch trinta e dois"],
-    ["LoongArch64", "loongarch sessenta e quatro"],
-  ]
-  for (const [name, expected] of cases) {
-    assert.equal(cleanForSpeech(name), expected, name)
-    // With separators the inline span is already split into words, so only
-    // names without them are equivalent to the lowercase plain form.
-    if (!/[/_.\-]/.test(name)) {
-      assert.equal(cleanForSpeech(`\`${name}\``), cleanForSpeech(name.toLowerCase()), `inline ${name}`)
-    }
-    assert.equal(cleanForSpeech(`${name}.`), `${expected}.`, `punctuation ${name}`)
-    assert.equal(cleanForSpeech(expected), expected, `second pass ${name}`)
-  }
-  assert.equal(cleanForSpeech("Linux ARM64 permanece sem pacote suportado."), "Linux a érre ême sessenta e quatro permanece sem pacote suportado.")
-  assert.equal(cleanForSpeech("`ARM64`", "en-US"), "arm64")
-})
-
 test("Portuguese corrections require an explicitly Portuguese language", () => {
-  const text = "Node e Node.js, setup, commit, SHA-256, ARM64, RISC-V e o hash `9a29792`."
-  const expected = "nôde e nôde, sé tâp, co mit, chá duzentos e cinquenta e seis, a érre ême sessenta e quatro, rísqui vê e o hash."
+  const text = "Node e Node.js, setup, commit, SHA-256 e o hash `9a29792`."
+  const expected = "nôde e nôde, sé tâp, co mit, chá duzentos e cinquenta e seis e o hash."
   for (const language of ["pt", "pt-BR", "pt-PT", "PT", "PT-br", "pt_BR", " pt "]) {
     assert.equal(cleanForSpeech(text, language), expected, language)
     assert.deepEqual(splitForSpeech(text, 320, language), [expected], language)

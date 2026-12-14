@@ -5,7 +5,7 @@ import { marked, type Token } from "marked"
 import { initSync } from "../tools/tts-normalize/tts_normalize.js"
 import { synthesizePocket } from "./pocket"
 import type { TtsSettings } from "./settings"
-import { applyBeforeNormalization, applySpeechRules, codeSpanCasing, expandArchitectures, expandSymbols, expandUnits, splitCamelWords } from "./speech-rules"
+import { applyBeforeNormalization, applySpeechRules, codeSpanCasing, expandSymbols, expandUnits, splitCamelWords } from "./speech/index"
 
 /**
  * Text normalization is delegated to tts-normalize (MIT, WebAssembly), the
@@ -22,7 +22,7 @@ function wasmPath(): string {
 
 const normalizer = initSync(readFileSync(wasmPath()))
 
-function collect(tokens: Token[], out: string[]): void {
+function collect(tokens: Token[], out: string[], language: string): void {
   for (const token of tokens) {
     switch (token.type) {
       case "space":
@@ -36,12 +36,13 @@ function collect(tokens: Token[], out: string[]): void {
       case "def":
       case "image":
         break
-      // Inline code is read as words: lowercase it, then every separator
-      // (slash, dash, underscore, dot) becomes a pause. A whole hexadecimal
-      // span is a commit hash: data, not speech, and is dropped.
+      // Inline code is read like the same text in plain prose: units first,
+      // then file names and paths (extensions are never spoken), then every
+      // remaining separator (slash, dash, underscore, dot) becomes a pause. A
+      // whole hexadecimal span is a commit hash: dropped.
       case "codespan": {
         if (typeof token.text === "string" && !/^[0-9a-f]{7,64}$/i.test(token.text)) {
-          const words = token.text
+          const words = expandUnits(expandSymbols(token.text), { language })
             .split(/[/_.\-]+/)
             .map((word) => codeSpanCasing(word))
             .filter(Boolean)
@@ -52,14 +53,14 @@ function collect(tokens: Token[], out: string[]): void {
       }
       case "list":
         for (const item of token.items) {
-          collect(item.tokens, out)
+          collect(item.tokens, out, language)
           out.push("\n\n")
         }
         break
       case "paragraph":
       case "heading":
       case "blockquote":
-        if ("tokens" in token && token.tokens) collect(token.tokens, out)
+        if ("tokens" in token && token.tokens) collect(token.tokens, out, language)
         else if ("text" in token && typeof token.text === "string") out.push(token.text)
         out.push("\n")
         break
@@ -67,29 +68,28 @@ function collect(tokens: Token[], out: string[]): void {
         out.push("\n")
         break
       default:
-        if ("tokens" in token && token.tokens) collect(token.tokens, out)
+        if ("tokens" in token && token.tokens) collect(token.tokens, out, language)
         else if ("text" in token && typeof token.text === "string") out.push(token.text)
     }
   }
 }
 
-function markdownProse(text: string): string {
+function markdownProse(text: string, language = "pt-BR"): string {
   const tokens = marked.lexer(text.replace(/\r\n?/g, "\n"), { gfm: true })
   const out: string[] = []
-  collect(tokens, out)
+  collect(tokens, out, language)
   const prose = out
     .join("")
     .replace(/[ \t]+/g, " ")
     .replace(/ *\n */g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim()
-  // camelCase identifiers become words before any pronunciation rule runs.
-  return splitCamelWords(prose)
+  return prose
 }
 
 /** Markdown in, plain prose out. No spoken labels are added. */
-export function stripMarkdown(text: string): string {
-  return markdownProse(text)
+export function stripMarkdown(text: string, language = "pt-BR"): string {
+  return splitCamelWords(markdownProse(text, language), language)
 }
 
 /** Only an explicitly Portuguese locale enables the manual PT-BR layer. */
@@ -125,10 +125,13 @@ function addLineBreakPauses(text: string): string {
  */
 export function cleanForSpeech(text: string, language = "pt-BR"): string {
   const portuguese = isPortuguese(language)
-  const prose = addLineBreakPauses(markdownProse(text))
-  if (!portuguese) return normalizeForSpeech(prose, language).trim()
+  const prose = addLineBreakPauses(markdownProse(text, language))
+  if (!portuguese) return normalizeForSpeech(splitCamelWords(prose), language).trim()
+  // Paths are classified before camelCase splitting: otherwise a camelCase
+  // segment would break the token in two and lose its path context.
   const prepared = applyBeforeNormalization(prose)
-  return applySpeechRules(normalizeForSpeech(expandUnits(expandSymbols(expandArchitectures(prepared))), language))
+  const expanded = splitCamelWords(expandSymbols(prepared))
+  return applySpeechRules(normalizeForSpeech(expandUnits(expanded), language))
 }
 
 function splitLongSentence(sentence: string, maxChars: number): string[] {
