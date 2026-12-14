@@ -162,7 +162,7 @@ test("camelCase identifiers are spoken as words, inline and in plain text", () =
   assert.equal(cleanForSpeech("o `applySpeechRules` novo"), "o apply speech rules novo")
   assert.equal(cleanForSpeech("o `getCPU` novo"), "o get cêpêu novo")
   assert.equal(cleanForSpeech("o getCPU novo"), "o get cêpêu novo")
-  assert.equal(cleanForSpeech("o `parse2JSON` novo"), "o parse2 jêison novo")
+  assert.equal(cleanForSpeech("o `parse2JSON` novo"), "o parse2 jêisôn novo")
   assert.equal(cleanForSpeech("o `iPhone` novo"), "o aifôun novo")
   assert.equal(cleanForSpeech("o `MacBook` novo"), "o méqui búqui novo")
 })

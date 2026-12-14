@@ -4,8 +4,10 @@ set -eu
 NODE_VERSION="v22.22.3"
 UV_VERSION="0.13.14"
 PYTHON_VERSION="3.12.12"
+SETUP_PROTOCOL="2"
 PLUGIN_NAME="opencode-to-speech"
-PLUGIN_SPEC="github:FerOliveira-dev/opencode-to-speech"
+PLUGIN_BASE="github:FerOliveira-dev/opencode-to-speech"
+PLUGIN_SPEC="$PLUGIN_BASE#main"
 LEGACY_PLUGIN_NAME="opencode-plugin-voice"
 
 say() {
@@ -30,81 +32,36 @@ remove_plugin_spec() {
 usage() {
   cat <<'EOF'
 Uso: curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh | sh
-     ou ./setup.sh [--bootstrap-only | --help]
+     ou ./setup.sh [--bootstrap-only] [--destination DIRETÓRIO] [--help]
 
 Instala o plugin pelo OpenCode (`opencode plugin add`) e prepara Node.js, Python, Libra e Whisper.
 --bootstrap-only instala e valida Node.js e Python, sem baixar modelos.
+--destination isola modelos e runtimes de voz, preservando a instalação padrão.
 EOF
 }
 
 MODE="install"
 INSTALLED_PACKAGE=0
-case "${1:-}" in
-  "") ;;
+DESTINATION=""
+while [ "$#" -gt 0 ]; do
+case "$1" in
   --confirm) ;;
   --bootstrap-only) MODE="bootstrap-only" ;;
   --installed) INSTALLED_PACKAGE=1 ;;
   --installed-bootstrap-only) INSTALLED_PACKAGE=1; MODE="bootstrap-only" ;;
+  --destination)
+    [ "$#" -ge 2 ] && [ -n "$2" ] || fail "--destination exige um diretório."
+    DESTINATION=$2
+    shift ;;
   --help|-h) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
-if [ "$#" -gt 1 ]; then
-  usage >&2
-  exit 2
-fi
+shift
+done
 
 if [ "$INSTALLED_PACKAGE" -eq 1 ]; then
   SCRIPT_DIR=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
   [ -f "$SCRIPT_DIR/package.json" ] || fail "setup instalado fora da pasta do pacote OpenCode."
-fi
-
-if [ "$INSTALLED_PACKAGE" -eq 0 ]; then
-  OPENCODE_BIN=$(command -v opencode 2>/dev/null || true)
-  [ -n "$OPENCODE_BIN" ] || fail "OpenCode não foi encontrado no PATH. Instale o OpenCode e abra um terminal que reconheça o comando opencode."
-  command -v git >/dev/null 2>&1 || fail "Git não encontrado; é necessário para preparar o runtime Libra."
-  say "Instalando o plugin pelo OpenCode."
-  "$OPENCODE_BIN" plugin add "$PLUGIN_SPEC" || fail "o OpenCode não conseguiu instalar o plugin."
-
-  DEBUG_PATHS=$("$OPENCODE_BIN" debug paths) || fail "não foi possível consultar os diretórios do OpenCode."
-  CACHE_ROOT=$(printf '%s\n' "$DEBUG_PATHS" | sed -n 's/^cache[[:space:]]*//p' | sed -n '1p')
-  [ -n "$CACHE_ROOT" ] || fail "o OpenCode não informou o diretório do cache."
-  PACKAGE_DIR=""
-  for candidate in "$CACHE_ROOT"/npm/*/*/node_modules/"$PLUGIN_NAME"; do
-    [ -f "$candidate/../../package.json" ] || continue
-    grep -Fq "\"$PLUGIN_SPEC\"" "$candidate/../../package.json" || continue
-    [ -f "$candidate/package.json" ] || continue
-    [ -f "$candidate/setup.sh" ] || continue
-    [ -f "$candidate/tools/voice-setup-cli/install.py" ] || continue
-    if grep -Eq '"name"[[:space:]]*:[[:space:]]*"opencode-to-speech"' "$candidate/package.json"; then
-      if [ -z "$PACKAGE_DIR" ] || [ "$candidate/../../package.json" -nt "$PACKAGE_DIR/../../package.json" ]; then
-        PACKAGE_DIR=$candidate
-      fi
-    fi
-  done
-  [ -n "$PACKAGE_DIR" ] || fail "o plugin foi instalado, mas os arquivos de setup não apareceram no cache esperado do OpenCode ($CACHE_ROOT/npm)."
-
-  # Remove only superseded entries for this repository, after a valid install.
-  # Existing files, models and cached revisions are never deleted here.
-  for candidate in "$CACHE_ROOT"/npm/*/*/node_modules/"$PLUGIN_NAME"; do
-    [ -f "$candidate/../../package.json" ] || continue
-    OLD_SPEC=$(grep -Eo '"github:FerOliveira-dev/opencode-to-speech#([0-9a-f]{40}|[0-9a-f]{64})"' "$candidate/../../package.json" | tr -d '"' | sed -n '1p')
-    if [ -n "$OLD_SPEC" ]; then
-      remove_plugin_spec "$OLD_SPEC" || fail "não foi possível remover uma referência antiga do Voice; os arquivos foram preservados."
-    fi
-  done
-  for candidate in "$CACHE_ROOT"/npm/*/*/node_modules/"$LEGACY_PLUGIN_NAME"; do
-    [ -f "$candidate/../../package.json" ] || continue
-    LEGACY_SPECS=$(grep -Eo '"github:FerOliveira-dev/opencode-plugin-voice(#[0-9a-f]{40}|#[0-9a-f]{64})?"' "$candidate/../../package.json" | tr -d '"' | sort -u)
-    for OLD_SPEC in $LEGACY_SPECS; do
-      remove_plugin_spec "$OLD_SPEC" || fail "não foi possível remover uma referência do plugin antigo; os arquivos foram preservados."
-    done
-  done
-
-  say "Usando o projeto baixado pelo OpenCode em $PACKAGE_DIR"
-  if [ "$MODE" = "bootstrap-only" ]; then
-    exec sh "$PACKAGE_DIR/setup.sh" --installed-bootstrap-only
-  fi
-  exec sh "$PACKAGE_DIR/setup.sh" --installed
 fi
 
 case "$(uname -s):$(uname -m)" in
@@ -140,14 +97,17 @@ else
 fi
 
 clean_env() {
+  # Only forward network policy, never arbitrary shell credentials or options
+  # that can disable TLS verification. Do not invent empty certificate paths.
+  for key in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy \
+    SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE REQUESTS_CA_BUNDLE PIP_CERT GIT_SSL_CAINFO GIT_SSL_CAPATH; do
+    if value=$(printenv "$key"); then set -- "$key=$value" "$@"; fi
+  done
   env -i \
     HOME="$HOME_DIR" \
     PATH="$PATH" \
     TMPDIR="${TMPDIR:-/tmp}" \
     LANG="${LANG:-C}" \
-    HTTP_PROXY="${HTTP_PROXY:-}" HTTPS_PROXY="${HTTPS_PROXY:-}" ALL_PROXY="${ALL_PROXY:-}" NO_PROXY="${NO_PROXY:-}" \
-    http_proxy="${http_proxy:-}" https_proxy="${https_proxy:-}" all_proxy="${all_proxy:-}" no_proxy="${no_proxy:-}" \
-    SSL_CERT_FILE="${SSL_CERT_FILE:-}" CURL_CA_BUNDLE="${CURL_CA_BUNDLE:-}" \
     "$@"
 }
 
@@ -190,7 +150,7 @@ PATH="$RUNTIME_BIN:$PATH"
 export PATH
 
 if [ -x "$NODE_BIN" ]; then
-  [ "$($NODE_BIN --version)" = "$NODE_VERSION" ] || fail "Node.js existente em $NODE_HOME tem versão inesperada; foi preservado."
+  [ "$("$NODE_BIN" --version)" = "$NODE_VERSION" ] || fail "Node.js existente em $NODE_HOME tem versão inesperada; foi preservado."
 elif [ -e "$NODE_HOME" ]; then
   fail "já existe $NODE_HOME sem o Node.js esperado; o diretório foi preservado."
 else
@@ -200,9 +160,11 @@ else
   tar -xzf "$TEMP_DIR/$NODE_ARCHIVE" -C "$TEMP_DIR/node" --strip-components=1
   mv "$TEMP_DIR/node" "$NODE_HOME"
 fi
+PATH="$NODE_HOME/bin:$PATH"
+export PATH
 
 if [ -x "$UV_BIN" ]; then
-  case "$($UV_BIN --version)" in
+  case "$("$UV_BIN" --version)" in
     "uv $UV_VERSION"|"uv $UV_VERSION ("*) ;;
     *) fail "uv existente em $UV_BIN tem versão inesperada; foi preservado." ;;
   esac
@@ -220,7 +182,7 @@ export UV_PYTHON_INSTALL_DIR="$RUNTIME_HOME/python"
 export UV_PYTHON_BIN_DIR="$RUNTIME_BIN"
 export UV_CACHE_DIR="$RUNTIME_HOME/cache"
 if [ -x "$PYTHON_BIN" ]; then
-  PYTHON_ACTUAL=$("$PYTHON_BIN" -c 'import platform; print(platform.python_version())')
+  PYTHON_ACTUAL=$(clean_env "$PYTHON_BIN" -c 'import platform; print(platform.python_version())')
   [ "$PYTHON_ACTUAL" = "$PYTHON_VERSION" ] || fail "Python existente tem versão inesperada; foi preservado."
 else
   say "Instalando Python $PYTHON_VERSION em diretório local do usuário"
@@ -231,18 +193,108 @@ else
     "$UV_BIN" --system-certs python install "$PYTHON_VERSION"
 fi
 [ -x "$PYTHON_BIN" ] || fail "uv não produziu $PYTHON_BIN."
-PYTHON_ACTUAL=$("$PYTHON_BIN" -c 'import platform; print(platform.python_version())')
+PYTHON_ACTUAL=$(clean_env "$PYTHON_BIN" -c 'import platform; print(platform.python_version())')
 [ "$PYTHON_ACTUAL" = "$PYTHON_VERSION" ] || fail "a versão instalada de Python não corresponde à versão fixada."
-"$PYTHON_BIN" -m venv "$TEMP_DIR/venv-check" || fail "Python não conseguiu criar um ambiente venv."
+clean_env "$PYTHON_BIN" -m venv "$TEMP_DIR/venv-check" || fail "Python não conseguiu criar um ambiente venv."
 
 say "Node.js $NODE_VERSION validado em $NODE_HOME"
 say "Python $PYTHON_VERSION com venv validado em $PYTHON_BIN"
+
+if [ "$INSTALLED_PACKAGE" -eq 0 ]; then
+  OPENCODE_BIN=$(command -v opencode 2>/dev/null || true)
+  [ -n "$OPENCODE_BIN" ] || fail "OpenCode não foi encontrado no PATH."
+  command -v git >/dev/null 2>&1 || fail "Git não encontrado; é necessário para preparar o runtime Libra."
+  EXPECTED_REVISION=$(clean_env git ls-remote https://github.com/FerOliveira-dev/opencode-to-speech.git refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')
+  printf '%s\n' "$EXPECTED_REVISION" | grep -Eq '^([0-9a-f]{40}|[0-9a-f]{64})$' || fail "não foi possível resolver a revisão main."
+  say "Instalando e atualizando o plugin pelo OpenCode (main: $EXPECTED_REVISION)."
+  "$OPENCODE_BIN" plugin add "$PLUGIN_SPEC" || fail "o OpenCode não conseguiu instalar o plugin."
+  "$OPENCODE_BIN" plugin update "$PLUGIN_SPEC" || fail "o OpenCode não conseguiu atualizar o plugin; nenhuma cópia antiga será executada."
+  DEBUG_PATHS=$("$OPENCODE_BIN" debug paths) || fail "não foi possível consultar os diretórios do OpenCode."
+  CACHE_ROOT=$(printf '%s\n' "$DEBUG_PATHS" | sed -n 's/^cache[[:space:]]*//p' | sed -n '1p')
+  [ -n "$CACHE_ROOT" ] || fail "o OpenCode não informou o diretório do cache."
+  # Read the same lockfile metadata used by OpenCode's Npm.installedRevision.
+  # Never infer freshness from mtime, plugin registration, or package version.
+  PACKAGE_DIR=$(clean_env "$PYTHON_BIN" - "$CACHE_ROOT" "$PLUGIN_SPEC" "$EXPECTED_REVISION" "$SETUP_PROTOCOL" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+cache, spec, revision, protocol = sys.argv[1:]
+name = "opencode-to-speech"
+matches = []
+for bucket in (Path(cache) / "npm").glob("*"):
+    generations = sorted((p for p in bucket.glob("*") if p.is_dir() and p.name.isdigit()
+                          and not (bucket / (p.name + ".rejected")).exists()), key=lambda p: int(p.name))
+    if not generations:
+        continue
+    root = generations[-1]
+    try:
+        if json.loads((root / "package.json").read_text()).get("dependencies", {}).get(name) != spec:
+            continue
+        package = root / "node_modules" / name
+        if json.loads((package / "package.json").read_text()).get("name") != name:
+            continue
+        resolved_revision = None
+        for lock in (root / "package-lock.json", root / "node_modules/.package-lock.json"):
+            try:
+                resolved = json.loads(lock.read_text()).get("packages", {}).get("node_modules/" + name, {}).get("resolved", "")
+                match = re.search(r"#([0-9a-f]{40}|[0-9a-f]{64})(?=::|$)", resolved)
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+            if match:
+                resolved_revision = match[1]
+                break
+        if resolved_revision != revision:
+            continue
+        if f'SETUP_PROTOCOL="{protocol}"' not in (package / "setup.sh").read_text().splitlines():
+            continue
+        if not (package / "tools/voice-setup-cli/install.py").is_file():
+            continue
+        matches.append(package)
+    except (OSError, ValueError, TypeError, AttributeError):
+        continue
+if len(matches) != 1:
+    sys.exit("Não foi encontrada uma única revisão atual e compatível do instalador no cache; arquivos preservados. Tente novamente se main avançou durante a instalação.")
+print(matches[0])
+PY
+  ) || fail "não foi possível comprovar a revisão do instalador."
+
+  # Migrate only this repository's obsolete registrations, never delete files.
+  remove_plugin_spec "$PLUGIN_BASE" || fail "não foi possível migrar a referência antiga; arquivos preservados."
+  for candidate in "$CACHE_ROOT"/npm/*/*/node_modules/"$PLUGIN_NAME" "$CACHE_ROOT"/npm/*/*/node_modules/"$LEGACY_PLUGIN_NAME"; do
+    [ -f "$candidate/../../package.json" ] || continue
+    OLD_SPECS=$(grep -Eo '"github:FerOliveira-dev/(opencode-to-speech#([0-9a-f]{40}|[0-9a-f]{64})|opencode-plugin-voice(#[0-9a-f]{40}|#[0-9a-f]{64})?)"' "$candidate/../../package.json" | tr -d '"' | sort -u || true)
+    for OLD_SPEC in $OLD_SPECS; do
+      remove_plugin_spec "$OLD_SPEC" || fail "não foi possível migrar uma referência antiga; arquivos preservados."
+    done
+  done
+  say "Executando revisão $EXPECTED_REVISION em $PACKAGE_DIR"
+  set -- --installed
+  if [ "$MODE" = "bootstrap-only" ]; then set -- --installed-bootstrap-only; fi
+  if [ -n "$DESTINATION" ]; then set -- "$@" --destination "$DESTINATION"; fi
+  # Keep the explicitly selected runtime root across the cache handoff.
+  export VOICE_SETUP_RUNTIME_DIR="$RUNTIME_HOME"
+  sh "$PACKAGE_DIR/setup.sh" "$@"
+  exit $?
+fi
+
+# Bootstrap the installer's own dependency using uv's native system TLS, not
+# urllib, pip's initial CA bundle, or an already-installed Libra environment.
+INSTALLER_ENV="$RUNTIME_HOME/installer-py$PYTHON_VERSION-truststore-0.10.5"
+INSTALLER_PYTHON="$INSTALLER_ENV/bin/python"
+if [ ! -x "$INSTALLER_PYTHON" ]; then
+  [ ! -e "$INSTALLER_ENV" ] || fail "ambiente do instalador incompleto em $INSTALLER_ENV; foi preservado."
+  clean_env "$PYTHON_BIN" -m venv "$INSTALLER_ENV"
+fi
+clean_env "UV_CACHE_DIR=$UV_CACHE_DIR" "$UV_BIN" --system-certs pip install --python "$INSTALLER_PYTHON" 'truststore==0.10.5'
+clean_env "$INSTALLER_PYTHON" -c 'import importlib.metadata; assert importlib.metadata.version("truststore") == "0.10.5"'
 if [ "$MODE" = "bootstrap-only" ]; then
   say "Runtimes preparados. Nenhum modelo foi baixado."
   exit 0
 fi
 
-PATH="$NODE_HOME/bin:$PATH"
-export PATH
 say "Iniciando o instalador de Libra e Whisper com o Python local fixado."
-clean_env "$PYTHON_BIN" "$SCRIPT_DIR/tools/voice-setup-cli/install.py" all --confirm
+set -- all --confirm
+if [ -n "$DESTINATION" ]; then set -- "$@" --destination "$DESTINATION"; fi
+clean_env "$INSTALLER_PYTHON" "$SCRIPT_DIR/tools/voice-setup-cli/install.py" "$@"
