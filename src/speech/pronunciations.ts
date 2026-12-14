@@ -1,9 +1,14 @@
 import ptBR from "./lang/pt-BR.json"
+import { spellLetters } from "./spelling"
 import type { UnitPack } from "./units"
 
 export interface PronunciationPattern {
   source: string
-  spoken: string
+  spoken?: string
+  /** Use the shared spelling routine instead of a handwritten pronunciation. */
+  spelling?: string
+  /** Recognize this pattern before inline separators become pauses. */
+  inline?: boolean
   phase: "before" | "after"
 }
 
@@ -17,8 +22,6 @@ export interface PronunciationPack {
   units: UnitPack
   /** One pronunciation per word or phrase, matched as whole words. */
   words: Record<string, string>
-  /** Keys that only match in the stored casing (`CPU`, `Mac`, ...). */
-  exactCase: string[]
   /** Contextual patterns that need more than a plain word match. */
   patterns: PronunciationPattern[]
 }
@@ -26,8 +29,9 @@ export interface PronunciationPack {
 interface SpokenTerm {
   source: string
   spoken: string
-  /** Speak in the casing of the text (`GET` stays `GET`). */
-  uppercase?: boolean
+  /** Identity readings (`GET` -> `get`) preserve the original text. */
+  preserveCase?: boolean
+  spelling?: string
 }
 
 interface SpokenTable {
@@ -39,9 +43,9 @@ export interface SpeechEngine {
   pack: PronunciationPack
   before: SpokenTable
   after: SpokenTable
-  afterExact: SpokenTable
   abbreviations: SpokenTable
-  exactCaseByLower: Map<string, string>
+  inlinePhrases: SpokenTable
+  spellings: SpokenTable
   spokenLower: Set<string>
 }
 
@@ -67,7 +71,7 @@ export function speechEngine(language = "pt-BR"): SpeechEngine | undefined {
   if (existing) return existing
   const pack = PACKS[key]
   if (!pack) return undefined
-  const engine = buildEngine(pack)
+  const engine = buildSpeechEngine(pack)
   engines.set(key, engine)
   return engine
 }
@@ -90,40 +94,70 @@ function escapeRegExp(value: string): string {
 function compileTerms(terms: SpokenTerm[], flags: string): SpokenTable {
   const source = terms.map((term, index) => `(?<t${index}>${term.source})`).join("|")
   return {
-    pattern: new RegExp(source, flags),
+    pattern: new RegExp(source || "(?!)", flags),
     terms: new Map(terms.map((term, index) => [`t${index}`, term])),
   }
 }
 
-function spokenWord(key: string, spoken: string, uppercase = false): SpokenTerm {
-  return { source: `(?<![\\w])${escapeRegExp(key)}(?![\\w])`, spoken, uppercase }
+function spokenWord(key: string, spoken: string): SpokenTerm {
+  return {
+    source: `(?<![\\p{L}\\p{N}_])${escapeRegExp(key)}(?![\\p{L}\\p{N}_])`,
+    spoken,
+    preserveCase: key.toLowerCase() === spoken.toLowerCase(),
+  }
 }
 
-function buildEngine(pack: PronunciationPack): SpeechEngine {
-  const exact = new Set(pack.exactCase)
+export function buildSpeechEngine(pack: PronunciationPack): SpeechEngine {
   const byLength = (a: string, b: string): number => b.length - a.length
   const words = Object.keys(pack.words)
-  // A word stored in full caps whose reading is the same word in lowercase
-  // (`GET`, `OK`, `DE`) is a status or stop word: it only makes sense in that
-  // casing, so lowercase prose is never rewritten by it. Acronyms with a real
-  // pronunciation (`CPU`, `JSON`, `README`) still match in any casing.
-  const statusWord = (key: string): boolean => /^[A-Z]+$/.test(key) && key.toLowerCase() === pack.words[key]
-  const explicit = (key: string): boolean => exact.has(key) || statusWord(key)
-  const caseSensitive = words.filter(explicit).sort(byLength).map((key) => spokenWord(key, pack.words[key], statusWord(key)))
-  const caseInsensitive = words.filter((key) => !explicit(key)).sort(byLength).map((key) => spokenWord(key, pack.words[key]))
+  const terms = words.sort(byLength).map((key) => spokenWord(key, pack.words[key]))
   // Abbreviations carry their final dot or ordinal mark, so they can be
   // recognized before a separator split (including inside inline code).
   const abbreviationKeys = words.filter((key) => /[.º°]$/.test(key)).sort(byLength)
-  const patterns = pack.patterns
+  const patterns = pack.patterns.map((pattern) => ({
+    ...pattern,
+    spoken: pattern.spelling ? ` ${spellLetters(pattern.spelling, pack)}` : pattern.spoken ?? "",
+  }))
   return {
     pack,
-    before: compileTerms(patterns.filter((item) => item.phase === "before"), "gi"),
-    after: compileTerms([...patterns.filter((item) => item.phase === "after"), ...caseInsensitive], "gi"),
-    afterExact: compileTerms(caseSensitive, "g"),
-    abbreviations: compileTerms(abbreviationKeys.map((key) => spokenWord(key, pack.words[key])), "gi"),
-    exactCaseByLower: new Map(pack.exactCase.map((key) => [key.toLowerCase(), key])),
+    before: compileTerms(patterns.filter((item) => item.phase === "before"), "giu"),
+    after: compileTerms([...patterns.filter((item) => item.phase === "after"), ...terms], "giu"),
+    abbreviations: compileTerms(abbreviationKeys.map((key) => spokenWord(key, pack.words[key])), "giu"),
+    spellings: compileTerms(patterns.filter((item) => item.spelling), "giu"),
+    inlinePhrases: compileTerms([...patterns.filter((item) => item.inline && !item.spelling), ...words.filter((key) => key.includes(" ")).map((key) => {
+      const term = spokenWord(key, pack.words[key])
+      return { ...term, source: term.source.replace(/ +/g, "[\\s_]+") }
+    })], "giu"),
     spokenLower: new Set(words.map((key) => key.toLowerCase())),
   }
+}
+
+/**
+ * Render every explicitly marked spelling before destructive text rewrites.
+ * Only unmatched source goes through `transform`, with its original offset.
+ * Paths use that offset to omit extensions without erasing a marked reading.
+ */
+export function renderSpellings(
+  text: string,
+  engine: SpeechEngine,
+  transform: (text: string, offset: number) => string = (text) => text,
+): string {
+  const out: string[] = []
+  let cursor = 0
+  for (const match of text.matchAll(engine.spellings.pattern)) {
+    const term = [...engine.spellings.terms].find(([name]) => match.groups?.[name] !== undefined)?.[1]
+    if (!term) continue
+    out.push(transform(text.slice(cursor, match.index), cursor), ` ${term.spoken.trim()} `)
+    cursor = match.index + match[0].length
+  }
+  out.push(transform(text.slice(cursor), cursor))
+  return out.join("")
+}
+
+/** Spelling declarations apply in every context, not only inline code. */
+export function applySpellingRules(text: string, language = "pt-BR"): string {
+  const engine = speechEngine(language)
+  return engine ? renderSpellings(text, engine) : text
 }
 
 export function applyTerms(text: string, table: SpokenTable): string {
@@ -132,9 +166,8 @@ export function applyTerms(text: string, table: SpokenTable): string {
     for (const [name, term] of table.terms) {
       if (groups[name] === undefined) continue
       const spoken = term.spoken ?? match
-      // A status word (`GET`, `OK`) is pronounced in lowercase but reaches
-      // speech in the casing the text used.
-      return term.uppercase ? spoken.toUpperCase() : spoken
+      if (term.preserveCase) return match
+      return spoken
     }
     return match
   })
@@ -146,38 +179,23 @@ export function applyAbbreviations(text: string, language = "pt-BR"): string {
   return engine ? applyTerms(text, engine.abbreviations) : text
 }
 
-/**
- * One word, ready for speech: exact-case keys (`CPU`, `ID`, `Mac`) keep their
- * stored casing, curated terms (`iPhone`, `MacBook`) keep their original
- * casing, and camelCase words are split at the lowercase-to-uppercase
- * boundary and lowercased.
- */
-function camelWord(word: string, engine: SpeechEngine): string {
-  const lower = word.toLowerCase()
-  const exact = engine.exactCaseByLower.get(lower)
-  if (exact) return exact
-  if (engine.spokenLower.has(lower)) return word
-  if (!/^[a-z]/.test(word) || !/[a-z0-9][A-Z]/.test(word)) return lower
-  return word
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .split(/\s+/)
-    .map((part) => engine.exactCaseByLower.get(part.toLowerCase()) ?? part.toLowerCase())
-    .join(" ")
+/** Recognize curated phrases and contextual patterns before inline pauses. */
+export function applyInlinePhrases(text: string, language = "pt-BR"): string {
+  const engine = speechEngine(language)
+  return engine ? applyTerms(text, engine.inlinePhrases) : text
 }
 
 /**
- * Inline code is lowercased before speech, but exact-case keys such as
- * `CPU`, `ID` and `Mac` only match in their stored casing, and curated
- * terms must keep their spelling.
+ * Split camelCase boundaries without changing letter case. Curated terms
+ * (`iPhone`, `MacBook`) stay whole regardless of their casing.
  */
-export function codeSpanCasing(text: string, language = "pt-BR"): string {
-  const engine = speechEngine(language) ?? defaultEngine()
-  return text
-    .split(/\s+/)
-    .map((word) => camelWord(word, engine))
-    .join(" ")
-    .trim()
+function camelWord(word: string, engine: SpeechEngine): string {
+  const lower = word.toLowerCase()
+  if (engine.spokenLower.has(lower)) return word
+  if (!/^[a-z]/.test(word) || !/[a-z0-9][A-Z]/.test(word)) return word
+  return word
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
 }
 
 /**

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { build } from "esbuild"
 
@@ -9,7 +10,7 @@ const bundled = await build({
   format: "esm",
   write: false,
 })
-const { expandSymbols, expandUnits, applySpeechRules } = await import(
+const { expandSymbols, expandUnits, applySpeechRules, normalizeStandaloneNumbers } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString("base64")}`
 )
 
@@ -26,15 +27,15 @@ const KEPT = [
   ["8 · termo do domínio main", "main", "mêin"],
   ["8 · venv pronunciado venvi", "venv", "venvi"],
   ["8 · qualquer extensão .cpp pronuncia letras", "arquivo.cpp", "arquivo cê pê pê"],
-  ["8 · cpp isolado pronuncia letras", "cpp", "cê pê pê"],
+  ["8 · CPP isolado usa a soletração automática", "CPP", "cê pê pê"],
   ["8 · C++ pronuncia cê mais mais", "C++", "cê mais mais"],
   ["8 · termo do domínio internal", "internal", "intârnal"],
   ["8 · termo do domínio Contestation", "Contestation", "contêsteichan"],
   ["8 · termo do domínio PHPStan", "PHPStan", "pê agá pê stén"],
-  ["6 · pronúncia GPU", "GPU", "gêpêu"],
+  ["6 · pronúncia GPU", "GPU", "gêpêú"],
   ["6 · pronúncia RPC", "RPC", "érrepêcê"],
   ["6 · pronúncia IDs antes de ID", "IDs", "i dês"],
-  ["6 · várias siglas exatas na mesma frase", "ID, GPU e PR", "i dê, gêpêu e pê érre"],
+  ["6 · várias siglas exatas na mesma frase", "ID, GPU e PR", "i dê, gêpêú e pê érre"],
   ["6 · src lido como source", "src", "sórs"],
   ["31 · termo de dev deploy", "deploy", "diplói"],
   ["31 · termo de dev build", "build", "bíld"],
@@ -42,10 +43,10 @@ const KEPT = [
   ["31 · termo de dev com maiúscula", "Deploy", "diplói"],
   ["34 · sigla isolada", "RPC", "érrepêcê"],
   ["33 · whitelist não soletra", "PENDING", "PENDING"],
-  ["33 · whitelist não soletra GET", "GET", "GET"],
+  ["33 · GET usa pronúncia própria", "GET", "guéti"],
   ["33 · CUDA pronunciado como palavra", "CUDA", "CUDA"],
   ["33 · hexadecimal não é sigla", "DEADBE", "DEADBE"],
-  ["41 · IA é soletrada, nunca undefined", "IA", "i á"],
+  ["41 · IA é soletrada, nunca undefined", "IA", "i a"],
 ]
 
 for (const [name, input, expected] of KEPT) {
@@ -79,6 +80,63 @@ test("regra 20 · unidades de armazenamento", () => {
   assert.equal(expandUnits("Kb"), "kilobit")
   assert.equal(expandUnits("MB"), "megabyte")
   assert.equal(expandUnits("TiB"), "tebibyte")
+})
+
+test("unit lists accept commas without confusing them with decimal separators", () => {
+  const cases = [
+    ["GB,MB;TB", "gigabyte,megabyte;terabyte"],
+    ["32 GB,16 MB", "32 gigabytes,16 megabytes"],
+    ["1,5 GB,2,5 MB", "1,5 gigabytes,2,5 megabytes"],
+    ["100 Mbps,8 MBps", "100 megabits por segundo,8 megabytes por segundo"],
+    ["Mbps,Gbps", "megabits por segundo,gigabits por segundo"],
+    ["1 min,2 s", "1 minuto,2 segundos"],
+    ["100 km/h,2 m/s", "100 quilômetros por hora,2 metros por segundo"],
+  ]
+  for (const [input, expected] of cases) assert.equal(expandUnits(input), expected, input)
+  assert.equal(expandUnits("préMB MBé pré2GB 2GBé arquivo.MB"), "préMB MBé pré2GB 2GBé arquivo.MB")
+  assert.equal(expandUnits("1990s"), "1990s")
+})
+
+test("quantities consume full grouped numbers and complete rate suffixes", () => {
+  const cases = [
+    ["1.000 GB", "1000 gigabytes"],
+    ["1.234,5 MB", "1234,5 megabytes"],
+    ["1.000.000 GB", "1000000 gigabytes"],
+    ["1.000,0 GB", "1000,0 gigabytes"],
+    ["1.000 Mbps", "1000 megabits por segundo"],
+    ["1.234,5 Mbps", "1234,5 megabits por segundo"],
+    ["-1.000 GB", "-1000 gigabytes"],
+    ["1.5 GB", "1,5 gigabytes"],
+    ["1.0 GB", "1,0 gigabyte"],
+    ["1 GB/min", "1 gigabyte por minuto"],
+    ["2 GB/min", "2 gigabytes por minuto"],
+    ["2 MB/s,3 GB/s", "2 megabytes por segundo,3 gigabytes por segundo"],
+    ["req/s,req/s", "requisições por segundo,requisições por segundo"],
+    ["2 GB/unknown", "2 GB/unknown"],
+  ]
+  for (const [input, expected] of cases) assert.equal(expandUnits(input), expected, input)
+})
+
+test("rate list splitting leaves URLs and ordinary paths intact", () => {
+  assert.equal(expandSymbols("MB/s,GB/s"), "MB/s,GB/s")
+  assert.equal(expandSymbols("req/s,req/s"), "req/s,req/s")
+  assert.equal(expandSymbols("src/min"), "min")
+  assert.equal(expandSymbols("https://example.com/MB/s,GB/s"), "s")
+  assert.equal(expandSymbols("https://example.com/a,b?q=x;y=2"), "a b")
+})
+
+test("numeric preparation distinguishes quantities from technical identifiers", () => {
+  assert.equal(normalizeStandaloneNumbers("1.5 -1.5 1.000 1.234,5"), "1,5 -1,5 1000 1234,5")
+  for (const input of ["v1.2.3", "192.168.0.1", "192.168.100.100", "10.12.2026", "ID1.5", "1.5_ID", "src/1.5", "12:30.5"]) {
+    assert.equal(normalizeStandaloneNumbers(input), input, input)
+  }
+  for (const input of ["10-20abc", "ID10-20A", "SHA-256"]) {
+    assert.equal(expandUnits(input), input, input)
+  }
+  assert.equal(expandUnits("10-20GB"), "10 a 20 gigabytes")
+  assert.equal(expandUnits("2 km/h_abc"), "2 quilômetros por hora abc")
+  assert.equal(expandSymbols("km/h_abc"), "km/h abc")
+  assert.equal(expandSymbols("src/km/h_abc"), "h abc")
 })
 
 test("regra 21 · versões", () => {
@@ -143,10 +201,10 @@ test("Apple nomenclature · devices, chips and systems", () => {
     ["Apple Silicon", "épou sílicom"],
     ["AirPods", "ér póds"],
     ["Vision Pro", "víjan pró"],
-    ["M1", "éme um"],
-    ["M2", "éme dois"],
-    ["M3", "éme três"],
-    ["M4", "éme quatro"],
+    ["M1", "ême um"],
+    ["M2", "ême dois"],
+    ["M3", "ême três"],
+    ["M4", "ême quatro"],
     ["iOS", "ái óés"],
     ["iPadOS", "aipédi ôés"],
     ["macOS", "méqui ôés"],
@@ -171,6 +229,84 @@ test("Apple nomenclature · developer tools", () => {
   for (const [input, expected] of cases) assert.equal(applySpeechRules(input), expected)
 })
 
-test("Apple nomenclature · MAC address stays an acronym", () => {
-  assert.equal(applySpeechRules("MAC e Mac"), "ême a cê e méqui")
+test("pronunciation entries match every casing, including formerly exact-case entries", () => {
+  const cases = [
+    ["CPU cpu Cpu cPu", "cêpêú cêpêú cêpêú cêpêú"],
+    ["MAC Mac mac mAc", "méqui méqui méqui méqui"],
+    ["CANCELLED cancelled Cancelled", "kânsseld kânsseld kânsseld"],
+    ["PHPStan phpstan PHPSTAN", "pê agá pê stén pê agá pê stén pê agá pê stén"],
+    ["GitHub github GITHUB", "guitirrâbe guitirrâbe guitirrâbe"],
+  ]
+  for (const [input, expected] of cases) assert.equal(applySpeechRules(input), expected)
+})
+
+test("identity pronunciations and unknown words preserve their original casing", () => {
+  const text = "RAM ram Ram CUDA cuda Cuda DE de De Fim Olá Mundo"
+  assert.equal(applySpeechRules(text), text)
+  assert.equal(applySpeechRules("cpuExtra macaco"), "cpuExtra macaco")
+  assert.equal(applySpeechRules("pré-processamento PRÉ-processamento macá"), "pré-processamento PRÉ-processamento macá")
+})
+
+test("spelling-only acronyms do not need entries in the pronunciation dictionary", () => {
+  const { words } = JSON.parse(readFileSync(new URL("../src/speech/lang/pt-BR.json", import.meta.url), "utf8"))
+  const cases = [
+    ["PR", "pê érre"],
+    ["NSU", "êne ésse u"],
+    ["E2E", "é dois é"],
+    ["ID", "i dê"],
+    ["IDs", "i dês"],
+    ["IA", "i a"],
+    ["INSS", "i êne ésse ésse"],
+    ["IBGE", "i bê gê é"],
+    ["GGML", "gê gê ême éle"],
+    ["Q5", "quê cinco"],
+    ["R2", "érre dois"],
+    ["CPP", "cê pê pê"],
+    ["HTTP", "agá tê tê pê"],
+    ["HTTPS", "agá tê tê pê ésse"],
+    ["FTP", "éfe tê pê"],
+    ["SMTP", "ésse ême tê pê"],
+    ["HTML", "agá tê ême éle"],
+    ["CSS", "cê ésse ésse"],
+    ["M1", "ême um"],
+    ["M2", "ême dois"],
+    ["M3", "ême três"],
+    ["M4", "ême quatro"],
+  ]
+  const keys = new Set(Object.keys(words).map((word) => word.toLowerCase()))
+  for (const [input, expected] of cases) {
+    assert.equal(keys.has(input.toLowerCase()), false, input)
+    assert.equal(applySpeechRules(input), expected, input)
+  }
+})
+
+test("automatic spelling respects known readings, prose, Unicode boundaries and hashes", () => {
+  assert.equal(applySpeechRules("NASA IBGE INSS"), "êne a ésse a i bê gê é i êne ésse ésse")
+  assert.equal(applySpeechRules("GPU gpu JSON json WAV wav AI"), "gêpêú gêpêú jêisôn jêisôn uêiv uêiv êi ái")
+  assert.equal(applySpeechRules("id pr http cpp q5 E2Extra"), "id pr http cpp q5 E2Extra")
+  assert.equal(applySpeechRules("ATENÇÃO PRÉ DE eu"), "ATENÇÃO PRÉ DE eu")
+  assert.equal(applySpeechRules("ABCDEF A1B2C3 1234567 256"), "ABCDEF A1B2C3 1234567 256")
+  assert.equal(applySpeechRules("(HTTP), IDs!"), "(agá tê tê pê), i dês!")
+})
+
+test("spelling uses an open E without changing the vowel in other letter names", () => {
+  assert.equal(applySpeechRules("EE AE CDE"), "é é a é cê dê é")
+  assert.equal(applySpeechRules("E"), "E")
+  assert.equal(applySpeechRules("a letra E e a letra B"), "a letra E e a letra B")
+  assert.equal(applySpeechRules("e ele escreve teste e exemplo"), "e ele escreve teste e exemplo")
+  assert.equal(applySpeechRules("Então e isso mais aquilo. E isso também."), "Então e isso mais aquilo. E isso também.")
+})
+
+test("hyphens separate acronyms without exposing protected paths or word fragments", () => {
+  const cases = [
+    ["NSU-ID", "êne ésse u-i dê"],
+    ["HTTP-XYZ", "agá tê tê pê-chiz ípsilon zê"],
+    ["E2E-ID", "é dois é-i dê"],
+    ["CPU-ID", "cêpêú-i dê"],
+    ["pré-processamento pr-id", "pré-processamento pr-id"],
+    ["src/HTTP-XYZ.ts", "src/HTTP-XYZ.ts"],
+    ["HTTP-XYZ.ts", "HTTP-XYZ.ts"],
+    ["https://example.com/HTTP-XYZ", "https://example.com/HTTP-XYZ"],
+  ]
+  for (const [input, expected] of cases) assert.equal(applySpeechRules(input), expected, input)
 })

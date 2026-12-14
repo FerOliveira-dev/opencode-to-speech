@@ -2,21 +2,24 @@ import { spellLetters } from "./spelling"
 import type { SpeechEngine } from "./pronunciations"
 import type { SpeechRuleOptions } from "./types"
 
-/**
- * Uppercase tokens that the pronunciation list already knows are words are
- * left alone. Everything else is spelled, except hexadecimal runs and words
- * that read naturally because they have four or more letters and a vowel.
- * `u` flag: accented capitals (ATENÇÃO) are letters, so they never match as
- * acronyms.
- */
+/** Known pronunciations win; unknown uppercase acronyms are spelled automatically. */
 export function applyAcronyms(text: string, engine: SpeechEngine, options: SpeechRuleOptions = {}): string {
+  // Protect whole phrases too: SILICON in APPLE SILICON must not be spelled.
+  let known: { start: number; end: number }[] | undefined
   const out = text.replace(
-    /(?<![\p{L}\p{N}_/.-])[A-Z]{2,8}(?![\p{L}\p{N}_/-]|\.[\p{L}\p{N}])/gu,
-    (word) => {
-      if (Object.hasOwn(engine.pack.words, word)) return word
-      if (word.length >= 6 && /^[A-F]+$/.test(word)) return word
-      if (word.length >= 4 && /[AEIOU]/.test(word)) return word
-      return spellLetters(word, engine.pack)
+    /(?<![\p{L}\p{N}_/.])[A-Z0-9]{2,8}s?(?![\p{L}\p{N}_/]|\.[\p{L}\p{N}])/gu,
+    (word: string, offset: number) => {
+      if (!/[A-Z]/.test(word)) return word
+      if (engine.spokenLower.has(word.toLowerCase())) return word
+      known ??= [...text.matchAll(engine.after.pattern)].map((match) => ({
+        start: match.index,
+        end: match.index + match[0].length,
+      }))
+      if (known.some((range) => offset >= range.start && offset + word.length <= range.end)) return word
+      const plural = word.endsWith("s")
+      const base = plural ? word.slice(0, -1) : word
+      if (base.length >= 6 && /^[0-9A-F]+$/.test(base)) return word
+      return spellLetters(base, engine.pack) + (plural ? "s" : "")
     },
   )
   if (!options.httpStatus) return out

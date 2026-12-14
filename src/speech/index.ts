@@ -1,22 +1,29 @@
 import { expandPaths } from "./paths"
 import { applyAcronyms } from "./acronyms"
 import { applyOperators } from "./operators"
-import { applyTerms, speechEngine } from "./pronunciations"
+import { applyTerms, renderSpellings, speechEngine } from "./pronunciations"
 import { expandSnakeCase, tidySpacing, withSymbolsProtected } from "./text"
 import type { SpeechRuleOptions } from "./types"
 
-export { codeSpanCasing, splitCamelWords } from "./pronunciations"
+export { splitCamelWords } from "./pronunciations"
 export { applyAbbreviations } from "./pronunciations"
+export { applyInlinePhrases } from "./pronunciations"
+export { applySpellingRules } from "./pronunciations"
+export { normalizeStandaloneNumbers } from "./numbers"
 export { expandUnits } from "./units"
 export type { SpeechRuleOptions } from "./types"
 
 /** Kept as the public name of the path rule; the work lives in `paths.ts`. */
-export const expandSymbols = expandPaths
+export function expandSymbols(text: string, options: SpeechRuleOptions = {}): string {
+  const engine = speechEngine(options.language)
+  return expandPaths(text, engine ? (segment, transform) => renderSpellings(segment, engine, transform) : undefined)
+}
 
-/** Word-level rules that must see the digits, so they run before number normalization. */
+/** Preserve acronym casing and digits before the normalizer can rewrite them. */
 export function applyBeforeNormalization(text: string, language = "pt-BR"): string {
   const engine = speechEngine(language)
-  return engine ? applyTerms(text, engine.before) : text
+  if (!engine) return text
+  return withSymbolsProtected(applyTerms(renderSpellings(text, engine), engine.before), (input) => applyAcronyms(input, engine))
 }
 
 /**
@@ -29,7 +36,6 @@ export function applySpeechRules(text: string, options: SpeechRuleOptions = {}):
   return withSymbolsProtected(text, (input) => {
     let out = applyOperators(input)
     out = expandSnakeCase(out)
-    out = applyTerms(out, engine.afterExact)
     out = applyTerms(out, engine.after)
     out = applyAcronyms(out, engine, options)
     return tidySpacing(out)

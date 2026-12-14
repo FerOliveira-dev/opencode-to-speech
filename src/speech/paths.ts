@@ -6,14 +6,17 @@
  *
  * - URL: only the last path segment; host, query and fragment stay silent.
  * - Route: every segment as words, parameters (`:id`, `{id}`, `[id]`) included.
- * - File: the name only, without directories or extension.
+ * - File: the name only, without directories or unmarked extensions.
  * - Directory: only the last segment; the rest is screen information.
  *
- * Separators never reach Libra. Curated pronunciations run later, in
- * `applySpeechRules`, so this module only produces plain words.
+ * Separators never reach Libra. An optional source rewriter preserves marked
+ * spellings before punctuation is lost; other curated readings run later.
  */
 
 export type PathKind = "url" | "route" | "file" | "directory"
+
+/** Preserve explicit readings in retained source before punctuation loss. */
+export type SegmentRewriter = (text: string, transform: (text: string, offset: number) => string) => string
 
 export const LEAD_PUNCTUATION = /^[([{"'«“‘]+/
 export const TRAIL_PUNCTUATION = /[)\]}"'»”’.,;:!?]+$/
@@ -41,7 +44,7 @@ const MONTHS = new Set(["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", 
  * `src/min` is still a path.
  */
 const RATE_TOKEN = /^([^/\\\s]+)\/(h|hora|min|minuto|s|segundo|dia|semana|mês|mes|ano)$/iu
-const RATE_LEFT = /^(?:\d[\d.,]*|(?:ki|mi|gi|ti|k|m|g|t|p)?b(?:it|yte)?s?|re(?:q|qs)|ops|tokens?|tok|itens|linhas|eventos|mensagens|msgs?|msg|quadros|frames|km|m|h|hora|minutos?|segundos?|dias?|semanas?|m[êe]s|anos?)$/i
+const RATE_LEFT = /^(?:\d[\d.,]*|(?:ki|mi|gi|ti|k|m|g|t|p)?b(?:it|yte)?s?|[kmgt]?flops?|re(?:q|qs)|ops|tokens?|tok|itens|linhas|eventos|mensagens|msgs?|msg|quadros|frames|km|m|h|hora|minutos?|segundos?|dias?|semanas?|m[êe]s|anos?)$/i
 
 /** Absolute URLs, protocol-relative addresses and `www.` hosts. */
 const URL_LIKE = /^(?:[a-z][a-z0-9+.-]*:\/\/|\/\/|www\.)/i
@@ -87,6 +90,21 @@ function isRateLike(bare: string): boolean {
   const match = RATE_TOKEN.exec(bare)
   if (!match) return false
   return /\d/.test(match[1]) || RATE_LEFT.test(match[1])
+}
+
+/** A rate with an identifier suffix is not a directory; retain both parts. */
+export function separateRateIdentifier(token: string): string {
+  const { lead, core, trail } = splitToken(token)
+  const match = /^(.+?)_([\p{L}\p{N}_]+)$/u.exec(core)
+  if (!match || !isRateLike(match[1])) return token
+  return `${lead}${match[1]} ${match[2].replace(/_+/g, " ")}${trail}`
+}
+
+/** Split rate lists, not URL punctuation or decimal commas. Keep separators. */
+export function splitRateList(token: string): string[] {
+  if (isUrl(splitToken(token).core)) return [token]
+  const parts = token.split(/((?<!\d),|,(?!\d)|;)/u)
+  return parts.some((part) => isRateLike(splitToken(part).core)) ? parts : [token]
 }
 
 function isMonthYear(bare: string): boolean {
@@ -168,8 +186,10 @@ export function classifyPath(core: string, previousWord = ""): PathKind {
 }
 
 /** One path segment as plain words, with `www` spelled out. */
-function speakSegment(segment: string): string {
-  const cleaned = segment
+function speakSegment(segment: string, rewrite?: SegmentRewriter, end = segment.length): string {
+  const retain = (text: string, offset: number): string => text.slice(0, Math.max(0, end - offset))
+  const prepared = rewrite ? rewrite(segment, retain) : retain(segment, 0)
+  const cleaned = prepared
     .replace(/^:+/, "")
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .replace(/\s+/g, " ")
@@ -178,30 +198,35 @@ function speakSegment(segment: string): string {
   return SEGMENT_WORDS[cleaned.toLowerCase()] ?? cleaned
 }
 
-/** A file is spoken by its name: no directory, no extension, no leading dot. */
-function speakFile(segment: string): string {
+/** Omit unmarked extensions; keep explicit readings in the original file name. */
+function speakFile(segment: string, rewrite?: SegmentRewriter): string {
   const location = LOCATION_SUFFIX.exec(segment)
   const name = location?.[1] ?? segment
-  const spoken = /^\.[a-z]/i.test(name)
-    ? speakSegment(name.slice(1))
-    : speakSegment(name.lastIndexOf(".") > 0 ? name.slice(0, name.lastIndexOf(".")) : name)
+  const dot = name.lastIndexOf(".")
+  const end = /^\.[a-z]/i.test(name) || dot <= 0 ? name.length : dot
+  const spoken = speakSegment(name, rewrite, end)
   return location ? `${spoken}, ${location[2].replace(/:/g, ", ")}` : spoken
 }
 
 /** Plain words for a path token. */
-export function spokenPath(core: string, kind: PathKind = classifyPath(core)): string {
+export function spokenPath(core: string, kind: PathKind = classifyPath(core), rewrite?: SegmentRewriter): string {
   if (kind === "url") {
     const segments = urlPathSegments(core)
     const tail = segments[segments.length - 1] ?? ""
-    return tail ? speakFile(tail) : ""
+    return tail ? speakFile(tail, rewrite) : ""
   }
   if (kind === "route") {
-    return splitSegments(core).map(speakSegment).filter(Boolean).join(" ")
+    // Every route segment is retained. Match against the intact source first,
+    // so a marked reading may span separators without losing its context.
+    // Files, directories and URLs deliberately rewrite only their retained tail.
+    const speakRoute = (source: string): string => splitSegments(source)
+      .map((segment) => speakSegment(segment)).filter(Boolean).join(" ")
+    return rewrite ? rewrite(core, speakRoute) : speakRoute(core)
   }
   const segments = splitSegments(core)
   const tail = segments[segments.length - 1] ?? ""
   if (!tail) return ""
-  return kind === "file" ? speakFile(tail) : speakSegment(tail)
+  return kind === "file" ? speakFile(tail, rewrite) : speakSegment(tail, rewrite)
 }
 
 /**
@@ -213,7 +238,7 @@ export function isPathLike(token: string): boolean {
   if (!bare) return false
   if (NON_PATH.has(bare.toLowerCase())) return false
   if (DATE_LIKE.test(bare) || isMonthYear(bare)) return false
-  if (isRateLike(bare)) return false
+  if (isRateLike(bare) || separateRateIdentifier(token) !== token) return false
   if (isUrl(bare)) return true
   if (/[/\\~]/.test(bare)) return true
   if (/^\.[a-z]/i.test(bare)) return true
@@ -240,12 +265,13 @@ function tidySpacing(text: string): string {
 
 /**
  * Rewrites every path-like token into words, so Libra never receives `/`,
- * `\`, `-`, `_`, route markers or file extensions.
+ * `\`, `-`, `_`, route markers or unmarked file extensions.
  */
-export function expandPaths(text: string): string {
+export function expandPaths(text: string, rewrite?: SegmentRewriter): string {
   const out: string[] = []
   let previous = ""
-  for (const piece of text.split(/(\s+)/)) {
+  const prepared = text.replace(/\S+/g, separateRateIdentifier)
+  for (const piece of prepared.split(/(\s+)/).flatMap(splitRateList)) {
     if (!piece) continue
     if (/^\s+$/.test(piece)) {
       out.push(piece)
@@ -263,7 +289,7 @@ export function expandPaths(text: string): string {
       previous = lastWord(piece)
       continue
     }
-    const spoken = spokenPath(core, classifyPath(core, previous))
+    const spoken = spokenPath(core, classifyPath(core, previous), rewrite)
     if (spoken) out.push(`${lead}${spoken}${trail}`)
     previous = lastWord(piece)
   }
