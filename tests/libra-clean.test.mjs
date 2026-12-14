@@ -134,6 +134,13 @@ test("inline file names follow the path rule, extensions are never spoken", () =
   assert.equal(cleanForSpeech("o `src/tts.ts` final"), "o tts final")
 })
 
+test("file locations speak the name, then the line and column", () => {
+  assert.equal(cleanForSpeech("tests/libra-clean.test.mjs:165"), "libra clean test, cento e sessenta e cinco")
+  assert.equal(cleanForSpeech("`tests/libra-clean.test.mjs:165`"), "libra clean test, cento e sessenta e cinco")
+  assert.equal(cleanForSpeech("src/tts.ts:42"), "tts, quarenta e dois")
+  assert.equal(cleanForSpeech("`src/tts.ts:42:7`"), "tts, quarenta e dois, sete")
+})
+
 test("inline code is read as words, lowercase, with separators as pauses", () => {
   assert.equal(cleanForSpeech("`~/.env`"), "env")
   assert.equal(cleanForSpeech("o `a-b_c.d` final"), "o a, b, c, d final")
@@ -162,7 +169,7 @@ test("camelCase identifiers are spoken as words, inline and in plain text", () =
   assert.equal(cleanForSpeech("o `applySpeechRules` novo"), "o apply speech rules novo")
   assert.equal(cleanForSpeech("o `getCPU` novo"), "o get cêpêu novo")
   assert.equal(cleanForSpeech("o getCPU novo"), "o get cêpêu novo")
-  assert.equal(cleanForSpeech("o `parse2JSON` novo"), "o parse2 jêison novo")
+  assert.equal(cleanForSpeech("o `parse2JSON` novo"), "o parse2 jêisôn novo")
   assert.equal(cleanForSpeech("o `iPhone` novo"), "o aifôun novo")
   assert.equal(cleanForSpeech("o `MacBook` novo"), "o méqui búqui novo")
 })

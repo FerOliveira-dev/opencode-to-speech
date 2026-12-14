@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -76,22 +76,145 @@ test("OpenCode package ships its setup files without a Git preparation build scr
   assert.equal(typeof packageJson.scripts["build:dist"], "string")
 })
 
-for (const cleanupFails of [false, true]) {
-  test(`bootstrap installs without a revision hash and handles cleanup failure: ${cleanupFails}`, () => {
+const REVISION = "b".repeat(40)
+const SPEC = "github:FerOliveira-dev/opencode-to-speech#main"
+const realPython = spawnSync(process.env.TEST_PYTHON || "python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout.trim()
+
+function runtimeFixture(root) {
+  const runtime = join(root, "runtime with spaces")
+  const bin = join(root, "bin")
+  mkdirSync(bin)
+  mkdirSync(join(runtime, "bin"), { recursive: true })
+  mkdirSync(join(runtime, "node-v22.22.3/bin"), { recursive: true })
+  const events = join(root, "events.jsonl")
+  writeFileSync(join(runtime, "node-v22.22.3/bin/node"), '#!/bin/sh\necho v22.22.3\n', { mode: 0o755 })
+  writeFileSync(join(runtime, "bin/python3.12"), `#!${realPython}
+import json, os, pathlib, shutil, sys
+args = sys.argv[1:]
+if args[0] == '-c':
+    if 'platform.python_version' in args[1]: print('3.12.12')
+elif args[:2] == ['-m', 'venv']:
+    target = pathlib.Path(args[2]) / 'bin/python'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(__file__, target)
+    target.chmod(0o755)
+elif args[0] == '-':
+    sys.argv = sys.argv[1:]
+    exec(compile(sys.stdin.read(), '<cache-selector>', 'exec'))
+else:
+    with open(${JSON.stringify(events)}, 'a') as log:
+        log.write(json.dumps({'args': args, 'env': dict(os.environ)}) + '\\n')
+`, { mode: 0o755 })
+  writeFileSync(join(runtime, "bin/uv"), `#!${realPython}
+import json, os, pathlib, sys
+if sys.argv[1:] == ['--version']:
+    print('uv 0.13.14')
+else:
+    if pathlib.Path(${JSON.stringify(join(root, "uv-failure"))}).exists(): sys.exit(7)
+    with open(${JSON.stringify(events)}, 'a') as log:
+        log.write(json.dumps({'args': sys.argv[1:], 'env': dict(os.environ)}) + '\\n')
+`, { mode: 0o755 })
+  return { runtime, bin, events, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, VOICE_SETUP_RUNTIME_DIR: runtime } }
+}
+
+for (const linked of [false, true]) {
+  test(`full public entrypoint reaches corrected cached setup and isolated Python installer${linked ? " through a directory symlink" : ""}`, (t) => {
+    const temporaryRoot = mkdtempSync(join(tmpdir(), "voice-public-full-"))
+    let root = temporaryRoot
+    try {
+      if (linked) {
+        const physical = join(temporaryRoot, "physical")
+        mkdirSync(physical)
+        root = join(temporaryRoot, "logical")
+        try {
+          symlinkSync(realpathSync(physical), root, "dir")
+        } catch (error) {
+          if (!["EPERM", "EACCES", "ENOSYS", "ENOTSUP"].includes(error.code)) throw error
+          t.skip(`Directory symlinks are unavailable: ${error.code}`)
+          return
+        }
+      }
+      const { env, bin, events, runtime } = runtimeFixture(root)
+      const cache = join(root, "cache")
+      const old = cachedPackage(cache, "branch", "100", SPEC, "a".repeat(40), false)
+      const staged = cachedPackage(join(root, "staging"), "branch", "200", SPEC, REVISION)
+      const pkg = join(cache, "npm/branch/200/node_modules/opencode-to-speech")
+      writeFileSync(join(staged, "setup.sh"), readFileSync(new URL("../setup.sh", import.meta.url)))
+      writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '${REVISION}\\trefs/heads/main\\n'\n`, { mode: 0o755 })
+      writeFileSync(join(bin, "opencode"), `#!/bin/sh
+case "$1 $2" in
+  'plugin add') printf 'installed and added\\n'; exit 0 ;;
+  'plugin update') cp -R ${JSON.stringify(join(staged, "../.."))} ${JSON.stringify(join(cache, "npm/branch/200"))} ;;
+  'plugin remove') exit 0 ;;
+  'debug paths') printf 'cache %s\\n' ${JSON.stringify(cache)} ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 })
+      const destination = join(root, "isolated models")
+      const result = spawnSync("sh", ["-s", "--", "--destination", destination], {
+        input: readFileSync(new URL("../setup.sh", import.meta.url)),
+        encoding: "utf8", env, cwd: root,
+      })
+      assert.equal(result.status, 0, result.stderr)
+      const calls = readFileSync(events, "utf8").trim().split("\n").map(JSON.parse)
+      assert.equal(calls.length, 2)
+      assert.equal(calls[0].args.at(-1), "truststore==0.10.5")
+      const expectedInstaller = join(pkg, "tools/voice-setup-cli/install.py")
+      // setup.sh uses pwd -P; the fixture may be reached through a symlink.
+      if (linked) assert.notEqual(calls[1].args[0], expectedInstaller)
+      assert.equal(realpathSync(calls[1].args[0]), realpathSync(expectedInstaller))
+      assert.deepEqual(calls[1].args.slice(1), ["all", "--confirm", "--destination", destination])
+      assert.ok(existsSync(join(runtime, "installer-py3.12.12-truststore-0.10.5/bin/python")))
+      assert.ok(existsSync(join(old, "setup.sh")))
+      assert.match(result.stdout, new RegExp(`Executando revisão ${REVISION}`))
+    } finally {
+      rmSync(temporaryRoot, { recursive: true, force: true })
+    }
+  })
+}
+
+test("truststore bootstrap failure stops before running Python installer", () => {
+  const root = mkdtempSync(join(tmpdir(), "voice-dependency-failure-"))
+  try {
+    const { env, events } = runtimeFixture(root)
+    writeFileSync(join(root, "uv-failure"), "controlled failure")
+    const result = spawnSync("sh", ["setup.sh", "--installed"], { encoding: "utf8", env })
+    assert.notEqual(result.status, 0)
+    assert.equal(existsSync(events), false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+function cachedPackage(cache, bucket, generation, spec, revision, protocol = true) {
+  const root = join(cache, "npm", bucket, generation)
+  const name = spec.includes("opencode-plugin-voice") ? "opencode-plugin-voice" : "opencode-to-speech"
+  const pkg = join(root, "node_modules", name)
+  mkdirSync(join(pkg, "tools/voice-setup-cli"), { recursive: true })
+  writeFileSync(join(root, "package.json"), JSON.stringify({ dependencies: { [name]: spec } }))
+  writeFileSync(join(root, "package-lock.json"), JSON.stringify({ packages: { [`node_modules/${name}`]: { resolved: `git+https://github.com/FerOliveira-dev/${name}.git#${revision}` } } }))
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name }))
+  writeFileSync(join(pkg, "tools/voice-setup-cli/install.py"), "# fixture")
+  writeFileSync(join(pkg, "setup.sh"), `#!/bin/sh\n${protocol ? 'SETUP_PROTOCOL="2"\n' : ''}printf 'HANDOFF %s\\n' "$0" "$@"\n`)
+  return pkg
+}
+
+for (const scenario of ["updated", "hidden-lock", "malformed-lock", "stale", "wrong-lock", "missing-protocol", "update-fails", "cleanup-fails", "rejected"]) {
+  test(`public piped bootstrap proves revision before cache handoff: ${scenario}`, () => {
     const root = mkdtempSync(join(tmpdir(), "voice-bootstrap-"))
     try {
-      const bin = join(root, "bin")
+      const { bin, env } = runtimeFixture(root)
       const cache = join(root, "cache with spaces")
-      mkdirSync(bin)
       const log = join(root, "calls")
       writeFileSync(join(bin, "opencode"), `#!/bin/sh
 printf '%s %s' "$1" "$2" >> "$MOCK_LOG"
 if [ -n "$3" ]; then printf ' %s' "$3" >> "$MOCK_LOG"; fi
 printf '\\n' >> "$MOCK_LOG"
 case "$1 $2" in
-  'plugin add') exit 0 ;;
+  'plugin add') printf 'installed and added\\n'; exit 0 ;;
+  'plugin update') ${scenario === "update-fails" ? 'exit 1' : 'exit 0'} ;;
   'plugin remove')
-    if ${cleanupFails ? '[ "$3" = "github:FerOliveira-dev/opencode-to-speech#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ]' : 'false'}; then exit 1; fi
+    if ${scenario === "cleanup-fails" ? 'true' : 'false'}; then exit 1; fi
     case "$3" in
       *opencode-plugin-voice*) printf 'Plugin "%s" is not configured\\n' "$3" ;;
       *) printf 'Plugin "%s" removed\\n' "$3" ;;
@@ -101,52 +224,83 @@ case "$1 $2" in
   *) exit 2 ;;
 esac
 `, { mode: 0o755 })
-      writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 2\n", { mode: 0o755 })
+      writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '${REVISION}\\trefs/heads/main\\n'\n`, { mode: 0o755 })
+      const old = cachedPackage(cache, "branch", "100", SPEC, "a".repeat(40), false)
+      cachedPackage(cache, "floating", "999", "github:FerOliveira-dev/opencode-to-speech", REVISION)
+      cachedPackage(cache, "pinned", "999", `github:FerOliveira-dev/opencode-to-speech#${"a".repeat(40)}`, "a".repeat(40))
+      cachedPackage(cache, "legacy", "999", "github:FerOliveira-dev/opencode-plugin-voice", "a".repeat(40))
+      cachedPackage(cache, "other", "999", "github:other/opencode-to-speech", REVISION)
       let newest
-      for (const [bucket, time, spec] of [
-        ["old-floating", 100, "github:FerOliveira-dev/opencode-to-speech"],
-        ["old-pinned", 150, "github:FerOliveira-dev/opencode-to-speech#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
-        ["old-pinned-sha256", 175, `github:FerOliveira-dev/opencode-to-speech#${"b".repeat(64)}`],
-        ["new-floating", 200, "github:FerOliveira-dev/opencode-to-speech"],
-        ["other-repository", 300, "github:other/opencode-to-speech#bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
-        ["legacy-floating", 350, "github:FerOliveira-dev/opencode-plugin-voice"],
-        ["legacy-pinned", 400, `github:FerOliveira-dev/opencode-plugin-voice#${"c".repeat(40)}`],
-      ]) {
-        const install = join(cache, "npm", bucket, "123")
-        const packageName = bucket.startsWith("legacy-") ? "opencode-plugin-voice" : "opencode-to-speech"
-        const pkg = join(install, "node_modules", packageName)
-        mkdirSync(join(pkg, "tools/voice-setup-cli"), { recursive: true })
-        writeFileSync(join(install, "package.json"), JSON.stringify({ dependencies: { [packageName]: spec } }))
-        utimesSync(join(install, "package.json"), time, time)
-        writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: packageName }))
-        writeFileSync(join(pkg, "tools/voice-setup-cli/install.py"), "# fixture")
-        writeFileSync(join(pkg, "setup.sh"), '#!/bin/sh\nprintf "HANDOFF %s %s\\n" "$0" "$1"\n')
-        if (bucket === "new-floating") newest = pkg
+      if (scenario !== "stale") {
+        newest = cachedPackage(cache, "branch", "200", SPEC, scenario === "wrong-lock" ? "c".repeat(40) : REVISION, scenario !== "missing-protocol")
       }
-      const result = spawnSync("sh", ["-s", "--", "--bootstrap-only"], {
+      if (["hidden-lock", "malformed-lock"].includes(scenario)) {
+        const lock = join(newest, "../../package-lock.json")
+        writeFileSync(join(newest, "../.package-lock.json"), readFileSync(lock))
+        if (scenario === "hidden-lock") rmSync(lock)
+        else writeFileSync(lock, "invalid JSON")
+      }
+      if (scenario === "rejected") {
+        cachedPackage(cache, "branch", "300", SPEC, "c".repeat(40))
+        writeFileSync(join(cache, "npm/branch/300.rejected"), "")
+      }
+      const result = spawnSync("sh", ["-s", "--", "--bootstrap-only", "--destination", join(root, "models isolated")], {
         input: readFileSync(new URL("../setup.sh", import.meta.url)),
         encoding: "utf8",
         cwd: root,
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, MOCK_CACHE: cache, MOCK_LOG: log },
+        env: { ...env, MOCK_CACHE: cache, MOCK_LOG: log },
       })
+      assert.ok(existsSync(log), result.stderr)
       const calls = readFileSync(log, "utf8").trim().split("\n")
-      assert.equal(calls[0], "plugin add github:FerOliveira-dev/opencode-to-speech")
-      assert.equal(calls[1], "debug paths")
-      if (cleanupFails) {
-        assert.equal(calls.length, 4, calls.join("\n"))
+      assert.equal(calls[0], `plugin add ${SPEC}`)
+      assert.equal(calls[1], `plugin update ${SPEC}`)
+      if (!["updated", "hidden-lock", "malformed-lock", "rejected"].includes(scenario)) {
         assert.notEqual(result.status, 0)
         assert.doesNotMatch(result.stdout, /HANDOFF/)
       } else {
-        assert.deepEqual(calls.slice(2).sort(), [
+        assert.equal(calls[2], "debug paths")
+        assert.deepEqual(calls.slice(3).sort(), [
+          "plugin remove github:FerOliveira-dev/opencode-to-speech",
           "plugin remove github:FerOliveira-dev/opencode-to-speech#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          `plugin remove github:FerOliveira-dev/opencode-to-speech#${"b".repeat(64)}`,
           "plugin remove github:FerOliveira-dev/opencode-plugin-voice",
-          `plugin remove github:FerOliveira-dev/opencode-plugin-voice#${"c".repeat(40)}`,
         ].sort())
-        assert.equal(calls.length, 6)
         assert.equal(result.status, 0, result.stderr)
         assert.doesNotMatch(result.stdout, /is not configured/)
-        assert.ok(result.stdout.includes(`HANDOFF ${newest}/setup.sh --installed-bootstrap-only`), result.stdout)
+        assert.ok(result.stdout.includes(`HANDOFF ${newest}/setup.sh`), result.stdout)
+        assert.match(result.stdout, /HANDOFF --installed-bootstrap-only/)
+        assert.ok(result.stdout.includes(`HANDOFF ${join(root, "models isolated")}`))
+        assert.ok(result.stdout.includes(`Executando revisão ${REVISION}`))
+      }
+      assert.ok(existsSync(join(old, "setup.sh")), "old cached files must be preserved")
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+}
+
+for (const entrypoint of ["shell", "javascript"]) {
+  test(`${entrypoint} entrypoint bootstraps truststore independently and forwards only authorized network settings`, () => {
+    const root = mkdtempSync(join(tmpdir(), "voice-entrypoint-"))
+    try {
+      const { runtime, env, events } = runtimeFixture(root)
+      const destination = join(root, "models with spaces")
+      const command = entrypoint === "shell" ? "sh" : process.execPath
+      const args = entrypoint === "shell" ? ["setup.sh", "--installed"] : ["tools/voice-setup-cli/bin/voice-setup.js"]
+      const result = spawnSync(command, [...args, "--destination", destination], {
+        encoding: "utf8",
+        env: { ...env, SSL_CERT_FILE: "/authorized/ca.pem", SSL_CERT_DIR: "/authorized/certs", HTTPS_PROXY: "http://proxy.test:3128", NO_PROXY: "localhost", SECRET_TOKEN: "private", PIP_TRUSTED_HOST: "unsafe.test" },
+      })
+      assert.equal(result.status, 0, result.stderr)
+      const calls = readFileSync(events, "utf8").trim().split("\n").map(JSON.parse)
+      assert.deepEqual(calls[0].args, ["--system-certs", "pip", "install", "--python", join(runtime, "installer-py3.12.12-truststore-0.10.5/bin/python"), "truststore==0.10.5"])
+      assert.deepEqual(calls[1].args.slice(1), ["all", "--confirm", "--destination", destination])
+      for (const call of calls) {
+        assert.equal(call.env.SSL_CERT_FILE, "/authorized/ca.pem")
+        assert.equal(call.env.SSL_CERT_DIR, "/authorized/certs")
+        assert.equal(call.env.HTTPS_PROXY, "http://proxy.test:3128")
+        assert.equal(call.env.NO_PROXY, "localhost")
+        assert.equal(call.env.SECRET_TOKEN, undefined)
+        assert.equal(call.env.PIP_TRUSTED_HOST, undefined)
       }
     } finally {
       rmSync(root, { recursive: true, force: true })

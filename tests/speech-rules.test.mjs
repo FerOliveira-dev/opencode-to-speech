@@ -105,6 +105,8 @@ test("caminhos viram palavras, sem símbolo nenhum", () => {
   assert.equal(expandSymbols("package-lock.json"), "package lock")
   assert.equal(expandSymbols("src/components"), "components")
   assert.equal(expandSymbols("fix/manual-sync"), "fix manual sync")
+  assert.equal(expandSymbols("tests/libra-clean.test.mjs:165"), "libra clean test, 165")
+  assert.equal(expandSymbols("src/tts.ts:42:7"), "tts, 42, 7")
 })
 
 test("pontuação ao redor do caminho é preservada", () => {

@@ -2,9 +2,15 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
+import ssl
+import subprocess
 import tempfile
+import threading
 import unittest
+import urllib.error
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +20,13 @@ spec.loader.exec_module(installer)
 
 
 class InstallerTest(unittest.TestCase):
+    def setUp(self):
+        # Unit doubles need no installed third-party TLS dependency. Real
+        # certificate handshakes are covered independently below.
+        context = patch.object(installer, "tls_context", return_value=ssl.create_default_context())
+        context.start()
+        self.addCleanup(context.stop)
+
     def libra_fixture(self, base, model=True):
         source = base / "libra-tts/source"
         for name in [*installer.LIBRA_SOURCE_FILES, "mlx_backend.py", "torch_backend.py"]:
@@ -69,6 +82,17 @@ class InstallerTest(unittest.TestCase):
                 installer.verified_download("https://example.invalid", target, "0" * 64, 3)
             self.assertFalse(target.exists())
             self.assertTrue(target.with_name("asset.bin.part").exists())
+
+    def test_incorrect_download_size_never_activates_file(self):
+        for expected_size in (2, 4):
+            with self.subTest(expected_size=expected_size), tempfile.TemporaryDirectory() as directory:
+                response = io.BytesIO(b"abc")
+                response.status = 200
+                target = Path(directory) / "asset.bin"
+                with patch.object(installer.urllib.request, "urlopen", return_value=response):
+                    with self.assertRaises(ValueError):
+                        installer.verified_download("https://example.invalid", target, hashlib.sha256(b"abc").hexdigest(), expected_size)
+                self.assertFalse(target.exists())
 
     def test_backend_selection(self):
         for system, machine, expected in [("Darwin", "arm64", "mlx"), ("Linux", "x86_64", "cuda"), ("Linux", "aarch64", "cuda")]:
@@ -164,7 +188,7 @@ class InstallerTest(unittest.TestCase):
         with patch.object(installer, "MODEL_MANIFEST_SHA256", hashlib.sha256(data).hexdigest()), patch.object(installer.urllib.request, "urlopen", return_value=response) as urlopen:
             manifest = installer.load_model_manifest()
         self.assertEqual(manifest["release"], installer.MODEL_RELEASE_TAG)
-        urlopen.assert_called_once_with(installer.MODEL_MANIFEST_URL, timeout=30)
+        urlopen.assert_called_once_with(installer.MODEL_MANIFEST_URL, timeout=30, context=installer.tls_context())
 
     def test_unpinned_or_invalid_manifest_is_rejected(self):
         response = io.BytesIO(b'{"release":"voice-models-v1","assets":[]}')
@@ -237,7 +261,23 @@ class InstallerTest(unittest.TestCase):
             self.assertFalse((root / "escape").exists())
 
     def test_runtime_validation_requires_gpu_and_always_stops_the_process(self):
-        for backend, diagnostic, succeeds in [("cuda", "using CUDA0 backend", True), ("cuda", "using CPU backend", False), ("mlx", "using Metal backend", True)]:
+        for backend, diagnostic, succeeds in [
+            ("cuda", "using CUDA0 backend", True),
+            ("cuda", "using CUDA12 backend", True),
+            ("cuda", "using CPU backend", False),
+            ("cuda", "found CUDA0 device", False),
+            ("cuda", "whisper_backend_init_gpu: using MTL0 backend", False),
+            ("mlx", "whisper_backend_init_gpu: using MTL0 backend", True),
+            ("mlx", "whisper_backend_init_gpu: using MTL12 backend", True),
+            ("mlx", "whisper_backend_init_gpu: using Metal backend", True),
+            ("mlx", "whisper_backend_init_gpu: using CPU backend", False),
+            ("mlx", "whisper_backend_init_gpu: using CUDA0 backend", False),
+            ("mlx", "ggml_metal_init: found device: Apple M2", False),
+            ("mlx", "GPU name: MTL0 (Apple M2)", False),
+            ("mlx", "Metal support compiled; using CPU backend", False),
+            ("mlx", "using Metal backend", False),
+            ("mlx", "whisper_backend_init_gpu: using Metal backendFake", False),
+        ]:
             with self.subTest(backend=backend, diagnostic=diagnostic):
                 class Child:
                     stopped = False
@@ -293,3 +333,145 @@ class InstallerTest(unittest.TestCase):
         with patch.object(installer.sys, "argv", ["install.py", "all", "--confirm"]), patch.object(installer, "prepare_all") as prepare:
             installer.main()
         prepare.assert_called_once()
+
+    def test_subprocess_preserves_network_policy_but_not_unrelated_secrets(self):
+        settings = {key: "authorized" for key in installer.NETWORK_ENVIRONMENT}
+        settings.update(PATH="/usr/bin", HOME="/fixture", SECRET_TOKEN="private", PIP_TRUSTED_HOST="unsafe", PYTHONPATH="unsafe")
+        with patch.dict(os.environ, settings, clear=True), patch.object(installer.subprocess, "run") as run:
+            installer.run(["fixture"])
+        environment = run.call_args.kwargs["env"]
+        for key in installer.NETWORK_ENVIRONMENT:
+            self.assertEqual(environment[key], "authorized", key)
+        for key in ("SECRET_TOKEN", "PIP_TRUSTED_HOST", "PYTHONPATH"):
+            self.assertNotIn(key, environment)
+        with patch.dict(os.environ, {"SSL_CERT_FILE": "/authorized.pem"}, clear=True), patch.object(installer.subprocess, "run") as run:
+            installer.run(["fixture"])
+        self.assertEqual(run.call_args.kwargs["env"]["PIP_CERT"], "/authorized.pem")
+
+    def test_failed_validation_preserves_existing_runtime_activation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            activation = base / "whisper-cpp/runtime.json"
+            activation.parent.mkdir()
+            activation.write_bytes(b'{"existing":"preserve byte for byte"}\n')
+            original = activation.read_bytes()
+            with patch.object(installer, "backend_for", return_value="cuda"), patch.object(installer, "whisper_runtime"), patch.object(installer, "check_cuda"), patch.object(installer, "install_whisper_runtime", return_value=base / "server"), patch.object(installer, "download_model_assets"), patch.object(installer, "run"), patch.object(installer, "validate_whisper_runtime", side_effect=ValueError("fallback")):
+                with self.assertRaisesRegex(ValueError, "fallback"):
+                    installer.prepare_whisper(base)
+            self.assertEqual(activation.read_bytes(), original)
+
+
+class TLSConfigurationTest(unittest.TestCase):
+    def test_import_never_injects_global_ssl(self):
+        original = ssl.SSLContext
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertIs(ssl.SSLContext, original)
+
+    def test_system_context_is_explicit_and_verifying(self):
+        import truststore
+        with patch.dict(os.environ, {}, clear=True), patch.object(truststore, "SSLContext", wraps=truststore.SSLContext) as factory:
+            context = installer.tls_context()
+        factory.assert_called_once_with(ssl.PROTOCOL_TLS_CLIENT)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+
+    def test_invalid_authorized_bundle_fails_closed(self):
+        with patch.dict(os.environ, {"SSL_CERT_FILE": "/nonexistent/authorized-ca.pem"}, clear=True):
+            with self.assertRaises(FileNotFoundError):
+                installer.tls_context()
+
+    def test_missing_truststore_has_actionable_error(self):
+        with patch.dict(os.environ, {}, clear=True), patch.dict("sys.modules", {"truststore": None}):
+            with self.assertRaisesRegex(RuntimeError, "ambiente isolado"):
+                installer.tls_context()
+
+    def test_local_https_manifest_and_assets_validate_certificates_and_integrity(self):
+        # Real local TLS, with a temporary CA, deterministic expired certificate,
+        # and hostname mismatch. No dependence on badssl or the public network.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def openssl(*args):
+                subprocess.run(["openssl", *args], cwd=root, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+            openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "2", "-subj", "/CN=Installer test CA")
+            (root / "index").write_text("")
+            (root / "serial").write_text("1000\n")
+            (root / "ca.cnf").write_text("""[ca]
+default_ca = local
+[local]
+database = index
+serial = serial
+new_certs_dir = .
+certificate = ca.pem
+private_key = ca.key
+default_md = sha256
+default_days = 2
+policy = policy
+unique_subject = no
+x509_extensions = server
+[policy]
+commonName = supplied
+[server]
+subjectAltName = DNS:localhost
+extendedKeyUsage = serverAuth
+basicConstraints = CA:FALSE
+""")
+            openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", "server.key", "-out", "server.csr", "-subj", "/CN=localhost")
+            openssl("ca", "-batch", "-config", "ca.cnf", "-in", "server.csr", "-out", "valid.pem")
+            openssl("ca", "-batch", "-config", "ca.cnf", "-in", "server.csr", "-out", "expired.pem", "-startdate", "20000101000000Z", "-enddate", "20010101000000Z")
+
+            manifest = json.dumps({"release": installer.MODEL_RELEASE_TAG, "assets": []}).encode()
+            content = b"local verified asset"
+
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(manifest if self.path == "/manifest" else content)
+
+                def log_message(self, *args):
+                    pass
+
+            for certificate, hostname, trusted, succeeds in [
+                ("valid.pem", "localhost", True, True),
+                ("expired.pem", "localhost", True, False),
+                ("valid.pem", "127.0.0.1", True, False),
+                ("valid.pem", "localhost", False, False),
+            ]:
+                with self.subTest(certificate=certificate, hostname=hostname, trusted=trusted):
+                    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+                    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                    context.load_cert_chain(root / certificate, root / "server.key")
+                    server.socket = context.wrap_socket(server.socket, server_side=True)
+                    thread = threading.Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+                    url = f"https://{hostname}:{server.server_port}"
+                    environment = {"NO_PROXY": "localhost,127.0.0.1"}
+                    if trusted:
+                        environment["SSL_CERT_FILE"] = str(root / "ca.pem")
+                    try:
+                        with patch.dict(os.environ, environment, clear=True), patch.object(installer, "MODEL_MANIFEST_URL", url + "/manifest"), patch.object(installer, "MODEL_MANIFEST_SHA256", hashlib.sha256(manifest).hexdigest()):
+                            for kind in ("manifest", "model", "runtime"):
+                                target = root / f"{certificate}-{hostname}-{trusted}-{kind}.bin"
+                                def download():
+                                    if kind == "manifest":
+                                        return installer.load_model_manifest()
+                                    return installer.verified_download(url + "/" + kind, target, hashlib.sha256(content).hexdigest(), len(content))
+                                if succeeds:
+                                    download()
+                                    if kind != "manifest":
+                                        self.assertEqual(target.read_bytes(), content)
+                                        # Reuse must verify locally without a second request.
+                                        with patch.object(installer.urllib.request, "urlopen", side_effect=AssertionError("no network")):
+                                            download()
+                                else:
+                                    with self.assertRaises(urllib.error.URLError) as error:
+                                        download()
+                                    self.assertIsInstance(error.exception.reason, ssl.SSLCertVerificationError)
+                                    self.assertFalse(target.exists())
+                    finally:
+                        server.shutdown()
+                        server.server_close()
+                        thread.join()

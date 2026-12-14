@@ -1,5 +1,128 @@
 # Tests & probes
 
+## Installer regression tests
+
+From a checkout, provision only the language runtimes and explicit installer
+dependency into a temporary directory, without changing existing voice models,
+runtime activation, or OpenCode plugin registrations:
+
+```sh
+CHECK_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/voice-setup-check.XXXXXX")
+VOICE_SETUP_RUNTIME_DIR="$CHECK_ROOT/languages" sh ./setup.sh --installed-bootstrap-only
+"$CHECK_ROOT/languages/installer-py3.12.12-truststore-0.10.5/bin/python" \
+  -m unittest discover -s tests -p local_setup_test.py
+"$CHECK_ROOT/languages/node-v22.22.3/bin/node" \
+  --experimental-strip-types --test tests/local-setup.test.mjs
+```
+
+Python tests require the `openssl` command. They exercise actual local HTTPS
+handshakes for the manifest and asset paths: trusted certificates succeed;
+expired certificates, hostname mismatches and untrusted issuers fail. No public
+bad-certificate site is needed. GPU tests use controlled process/HTTP doubles,
+not real inference. They cover MTL0, other MTL indices, Metal, CUDA, and rejection
+of discovery-only/CPU diagnostics, plus runtime activation only after validation.
+
+JavaScript bootstrap tests run the piped public entrypoint with controlled
+OpenCode/Git/runtime doubles. They verify revision metadata before handoff,
+rejection of stale/incompatible caches, preservation of old files, environment
+filtering and independent truststore provisioning in both entrypoints. They do
+not establish that a real OpenCode server installed a package. The full public
+entrypoint case also runs through a directory symlink, reproducing logical
+versus physical temporary paths without relying on macOS or a customized
+`TMPDIR`. Only the installer script path is compared with `realpathSync`; the
+other arguments, including the destination value, must still match exactly.
+The symlink case skips explicitly if the environment forbids directory symlinks.
+
+The resolver follows OpenCode V2's documented `plugin update <target>` command
+and its `Npm.installedRevision` metadata: latest numeric, non-rejected generation,
+root or hidden npm lockfile, resolved Git SHA. References:
+[plugin management](https://opencode.ai/docs/plugins#manage) and
+[upstream cache implementation](https://github.com/anomalyco/opencode/blob/dev/packages/util/src/npm.ts).
+If the cache format changes, setup deliberately fails closed rather than guessing.
+
+## Isolated Mac validation
+
+Run this in Bash on an Apple Silicon Mac, **from the checkout containing the
+correction**. Nothing needs to be published first. It downloads all models and
+runs the actual Libra synthesis and Whisper Metal transcription smoke tests.
+Expect several GB of disk/network usage. The second pass checks reuse and
+integrity. The temporary directory and logs are retained for inspection.
+
+```bash
+set -euo pipefail
+CHECK_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/voice-setup-mac.XXXXXX")
+export VOICE_SETUP_RUNTIME_DIR="$CHECK_ROOT/languages"
+sh ./setup.sh --installed --destination "$CHECK_ROOT/models" 2>&1 | tee "$CHECK_ROOT/first.log"
+sh ./setup.sh --installed --destination "$CHECK_ROOT/models" 2>&1 | tee "$CHECK_ROOT/repeat.log"
+cat "$CHECK_ROOT/models/whisper-cpp/runtime.json"
+printf 'Validation files and logs: %s\n' "$CHECK_ROOT"
+```
+
+`--installed` runs this checkout directly, so it does not change plugin
+registrations and does not claim to test public cache resolution. The public
+bootstrap resolves and installs **main**, even if `setup.sh` itself was downloaded
+from another branch. Downloading the branch's script without `--installed` does
+not establish that the branch's package was executed.
+
+### Supplied Mac validation evidence
+
+The following results were **provided from another session**, not executed or
+independently verified in this Linux session. The tested checkout was commit
+`c596ad4334ffa0efd1fa9fb938ebe503c07b7e94` (`c596ad4`) on an Apple Silicon Mac
+with an Apple M2 GPU. It used `--installed`, a new `VOICE_SETUP_RUNTIME_DIR` and
+a new `--destination`, with no wrappers, manual SSL injection or in-memory edits.
+
+- Clean isolated bootstrap prepared Node, Python and the installer's environment
+  with explicit `truststore==0.10.5`.
+- Complete Libra/Whisper model, runtime and licence downloads passed size and
+  pinned SHA-256 verification.
+- Offline Libra synthesis and Whisper silence transcription with GPU validation
+  passed; setup reported that both components were prepared and validated.
+- A second execution reused files, checked integrity and passed again. The
+  user's default voice installation was preserved.
+- All 32 Python installer tests passed. The 19 JavaScript installer tests passed
+  with canonicalized `TMPDIR`; with macOS's default logical temporary path they
+  had 18 passes and the one path-spelling assertion failure addressed by the
+  symlink regression above. Automated GPU test scenarios use doubles, unlike
+  the supplied real synthesis/transcription runs.
+
+These are real hardware results supplied for that exact commit, not earlier
+in-memory workaround results. Later changes require proportional revalidation;
+the current follow-up changes only tests and documentation, not the installer.
+
+Still pending: the real public OpenCode install/update/cache handoff, integrated
+OpenCode read-aloud/dictation, and inference on Linux/CUDA hardware. Neither
+`--installed` checkout validation nor controlled CLI/GPU doubles establish those
+results. Do not run MLX/Metal on Linux.
+
+### Public Mac validation after the correction reaches main
+
+Run the following in Bash on an Apple Silicon Mac **only after the correction
+is in main**. It uses fresh directories for Node, Python, the installer's
+environment, voice models and runtime activation, and retains logs. It does
+**change this plugin's OpenCode registration and update its OpenCode-managed
+package cache**. It does not isolate OpenCode's own configuration/cache; use a
+separately prepared disposable OpenCode profile if those must remain untouched.
+OpenCode must be available as `opencode` in the terminal's `PATH`.
+
+```bash
+set -euo pipefail
+CHECK_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/voice-setup-public.XXXXXX")
+export VOICE_SETUP_RUNTIME_DIR="$CHECK_ROOT/languages"
+curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh \
+  | sh -s -- --destination "$CHECK_ROOT/models" 2>&1 | tee "$CHECK_ROOT/first.log"
+curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh \
+  | sh -s -- --destination "$CHECK_ROOT/models" 2>&1 | tee "$CHECK_ROOT/repeat.log"
+cat "$CHECK_ROOT/models/whisper-cpp/runtime.json"
+printf 'Validation files and logs: %s\n' "$CHECK_ROOT"
+```
+
+Confirm the logged executed revision is the intended corrected main revision,
+both runs finish successfully, and the second reuses verified files. This is
+the public cache-handoff test, not a test of integrated OpenCode voice use.
+
+## Existing service probes
+
 Manual scripts, kept out of the plugin root. They run against the real
 services (Edge TTS, OpenCode) and are not part of `npm run build:dist`.
 

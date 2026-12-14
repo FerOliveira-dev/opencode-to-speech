@@ -9,6 +9,7 @@ import platform
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,27 @@ WHISPER_RUNTIMES = {
 }
 WHISPER_LICENSE_URL = f"https://raw.githubusercontent.com/OpenWhispr/whisper.cpp/{WHISPER_RUNTIME_VERSION}/LICENSE"
 WHISPER_LICENSE_SHA256 = "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+NETWORK_ENVIRONMENT = (
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "PIP_CERT",
+    "GIT_SSL_CAINFO", "GIT_SSL_CAPATH",
+)
+
+
+def tls_context():
+    # Explicit contexts avoid process-wide SSL injection on module import.
+    # An authorized CA override replaces the default roots and fails closed
+    # if it is missing/invalid, rather than silently reverting to system roots.
+    cafile = os.environ.get("SSL_CERT_FILE") or None
+    capath = os.environ.get("SSL_CERT_DIR") or None
+    if cafile or capath:
+        return ssl.create_default_context(cafile=cafile, capath=capath)
+    try:
+        import truststore
+    except ImportError as error:
+        raise RuntimeError("truststore ausente no ambiente do instalador. Execute ./setup.sh para preparar o ambiente isolado.") from error
+    return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 
 
 def missing_files(directory, names):
@@ -52,7 +74,7 @@ def validate_libra_source(source, backend):
 
 
 def load_model_manifest():
-    with urllib.request.urlopen(MODEL_MANIFEST_URL, timeout=30) as response:
+    with urllib.request.urlopen(MODEL_MANIFEST_URL, timeout=30, context=tls_context()) as response:
         data = response.read(MODEL_MANIFEST_MAX_BYTES + 1)
     if len(data) > MODEL_MANIFEST_MAX_BYTES:
         raise ValueError("Manifesto de modelos excedeu o tamanho permitido.")
@@ -123,7 +145,10 @@ def report(message):
 
 def run(command):
     # Do not forward shell environment credentials to installers.
-    environment = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LANG") if key in os.environ}
+    environment = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LANG", *NETWORK_ENVIRONMENT) if key in os.environ}
+    # pip uses PIP_CERT (or Requests' bundle overrides), not SSL_CERT_FILE.
+    if environment.get("SSL_CERT_FILE") and not any(environment.get(key) for key in ("PIP_CERT", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")):
+        environment["PIP_CERT"] = environment["SSL_CERT_FILE"]
     subprocess.run(command, check=True, env=environment, stdout=sys.stderr, stderr=sys.stderr)
 
 
@@ -142,7 +167,7 @@ def verified_download(url, target, digest, size):
     report(f"Baixando {target.name} ({size / 1048576:.1f} MiB)")
     started = time.monotonic()
     last_report = started
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with urllib.request.urlopen(request, timeout=60, context=tls_context()) as response:
         resume = offset and response.status == 206
         if resume and not response.headers.get("Content-Range", "").startswith(f"bytes {offset}-"):
             raise ValueError("Resposta de retomada inválida")
@@ -316,7 +341,7 @@ def validate_whisper_runtime(executable, model, backend):
                 diagnostic = log.read()
                 if backend == "cuda" and not re.search(r"using CUDA\d+ backend", diagnostic):
                     raise ValueError("O runtime não confirmou uso de CUDA; fallback para CPU não será aceito.")
-                if backend == "mlx" and not re.search(r"using .*Metal.* backend", diagnostic, re.IGNORECASE):
+                if backend == "mlx" and not re.search(r"whisper_backend_init_gpu: using (?:MTL\d+|Metal) backend\b", diagnostic):
                     raise ValueError("O runtime não confirmou uso de Metal; fallback para CPU não será aceito.")
             except Exception:
                 log.seek(0)
