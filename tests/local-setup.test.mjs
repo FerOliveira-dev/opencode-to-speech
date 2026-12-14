@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -117,17 +117,31 @@ else:
   return { runtime, bin, events, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, VOICE_SETUP_RUNTIME_DIR: runtime } }
 }
 
-test("full public entrypoint reaches corrected cached setup and isolated Python installer", () => {
-  const root = mkdtempSync(join(tmpdir(), "voice-public-full-"))
-  try {
-    const { env, bin, events, runtime } = runtimeFixture(root)
-    const cache = join(root, "cache")
-    const old = cachedPackage(cache, "branch", "100", SPEC, "a".repeat(40), false)
-    const staged = cachedPackage(join(root, "staging"), "branch", "200", SPEC, REVISION)
-    const pkg = join(cache, "npm/branch/200/node_modules/opencode-to-speech")
-    writeFileSync(join(staged, "setup.sh"), readFileSync(new URL("../setup.sh", import.meta.url)))
-    writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '${REVISION}\\trefs/heads/main\\n'\n`, { mode: 0o755 })
-    writeFileSync(join(bin, "opencode"), `#!/bin/sh
+for (const linked of [false, true]) {
+  test(`full public entrypoint reaches corrected cached setup and isolated Python installer${linked ? " through a directory symlink" : ""}`, (t) => {
+    const temporaryRoot = mkdtempSync(join(tmpdir(), "voice-public-full-"))
+    let root = temporaryRoot
+    try {
+      if (linked) {
+        const physical = join(temporaryRoot, "physical")
+        mkdirSync(physical)
+        root = join(temporaryRoot, "logical")
+        try {
+          symlinkSync(realpathSync(physical), root, "dir")
+        } catch (error) {
+          if (!["EPERM", "EACCES", "ENOSYS", "ENOTSUP"].includes(error.code)) throw error
+          t.skip(`Directory symlinks are unavailable: ${error.code}`)
+          return
+        }
+      }
+      const { env, bin, events, runtime } = runtimeFixture(root)
+      const cache = join(root, "cache")
+      const old = cachedPackage(cache, "branch", "100", SPEC, "a".repeat(40), false)
+      const staged = cachedPackage(join(root, "staging"), "branch", "200", SPEC, REVISION)
+      const pkg = join(cache, "npm/branch/200/node_modules/opencode-to-speech")
+      writeFileSync(join(staged, "setup.sh"), readFileSync(new URL("../setup.sh", import.meta.url)))
+      writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '${REVISION}\\trefs/heads/main\\n'\n`, { mode: 0o755 })
+      writeFileSync(join(bin, "opencode"), `#!/bin/sh
 case "$1 $2" in
   'plugin add') printf 'installed and added\\n'; exit 0 ;;
   'plugin update') cp -R ${JSON.stringify(join(staged, "../.."))} ${JSON.stringify(join(cache, "npm/branch/200"))} ;;
@@ -136,23 +150,28 @@ case "$1 $2" in
   *) exit 2 ;;
 esac
 `, { mode: 0o755 })
-    const destination = join(root, "isolated models")
-    const result = spawnSync("sh", ["-s", "--", "--destination", destination], {
-      input: readFileSync(new URL("../setup.sh", import.meta.url)),
-      encoding: "utf8", env, cwd: root,
-    })
-    assert.equal(result.status, 0, result.stderr)
-    const calls = readFileSync(events, "utf8").trim().split("\n").map(JSON.parse)
-    assert.equal(calls.length, 2)
-    assert.equal(calls[0].args.at(-1), "truststore==0.10.5")
-    assert.deepEqual(calls[1].args, [join(pkg, "tools/voice-setup-cli/install.py"), "all", "--confirm", "--destination", destination])
-    assert.ok(existsSync(join(runtime, "installer-py3.12.12-truststore-0.10.5/bin/python")))
-    assert.ok(existsSync(join(old, "setup.sh")))
-    assert.match(result.stdout, new RegExp(`Executando revisão ${REVISION}`))
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
+      const destination = join(root, "isolated models")
+      const result = spawnSync("sh", ["-s", "--", "--destination", destination], {
+        input: readFileSync(new URL("../setup.sh", import.meta.url)),
+        encoding: "utf8", env, cwd: root,
+      })
+      assert.equal(result.status, 0, result.stderr)
+      const calls = readFileSync(events, "utf8").trim().split("\n").map(JSON.parse)
+      assert.equal(calls.length, 2)
+      assert.equal(calls[0].args.at(-1), "truststore==0.10.5")
+      const expectedInstaller = join(pkg, "tools/voice-setup-cli/install.py")
+      // setup.sh uses pwd -P; the fixture may be reached through a symlink.
+      if (linked) assert.notEqual(calls[1].args[0], expectedInstaller)
+      assert.equal(realpathSync(calls[1].args[0]), realpathSync(expectedInstaller))
+      assert.deepEqual(calls[1].args.slice(1), ["all", "--confirm", "--destination", destination])
+      assert.ok(existsSync(join(runtime, "installer-py3.12.12-truststore-0.10.5/bin/python")))
+      assert.ok(existsSync(join(old, "setup.sh")))
+      assert.match(result.stdout, new RegExp(`Executando revisão ${REVISION}`))
+    } finally {
+      rmSync(temporaryRoot, { recursive: true, force: true })
+    }
+  })
+}
 
 test("truststore bootstrap failure stops before running Python installer", () => {
   const root = mkdtempSync(join(tmpdir(), "voice-dependency-failure-"))
