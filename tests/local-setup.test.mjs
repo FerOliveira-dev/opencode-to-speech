@@ -63,6 +63,11 @@ test("root setup help documents the one-command bootstrap", () => {
   assert.match(result.stdout, /--bootstrap-only/)
 })
 
+test("root setup explicitly uses system certificates when installing Python", () => {
+  const setup = readFileSync(new URL("../setup.sh", import.meta.url), "utf8")
+  assert.ok(setup.includes('"$UV_BIN" --system-certs python install "$PYTHON_VERSION"'))
+})
+
 test("OpenCode package ships its setup files without a Git preparation build script", () => {
   const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
   assert.ok(packageJson.files.includes("setup.sh"))

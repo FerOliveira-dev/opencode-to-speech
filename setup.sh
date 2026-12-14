@@ -228,7 +228,7 @@ else
     "UV_PYTHON_INSTALL_DIR=$UV_PYTHON_INSTALL_DIR" \
     "UV_PYTHON_BIN_DIR=$UV_PYTHON_BIN_DIR" \
     "UV_CACHE_DIR=$UV_CACHE_DIR" \
-    "$UV_BIN" python install "$PYTHON_VERSION"
+    "$UV_BIN" --system-certs python install "$PYTHON_VERSION"
 fi
 [ -x "$PYTHON_BIN" ] || fail "uv não produziu $PYTHON_BIN."
 PYTHON_ACTUAL=$("$PYTHON_BIN" -c 'import platform; print(platform.python_version())')
