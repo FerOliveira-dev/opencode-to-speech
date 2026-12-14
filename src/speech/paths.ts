@@ -24,6 +24,9 @@ const FILE_EXTENSIONS = new Set([
   "jpeg", "svg", "html", "css", "lock", "safetensors", "onnx", "wasm",
 ])
 
+/** `file.ts:42` and `file.ts:42:7` carry a location after the file name. */
+const LOCATION_SUFFIX = /^(.*?):(\d+(?::\d+)?)$/
+
 /** Slash pairs that are words, labels or fractions, never paths. */
 const NON_PATH = new Set(["e/ou", "ou/e", "and/or", "n/a", "s/n", "i/o"])
 
@@ -93,10 +96,11 @@ function isMonthYear(bare: string): boolean {
 }
 
 function isFileSegment(segment: string): boolean {
+  const name = LOCATION_SUFFIX.exec(segment)?.[1] ?? segment
   // A dotfile (.htaccess, .env) is a file without an extension.
-  if (/^\.[a-z]/i.test(segment)) return true
-  const dot = segment.lastIndexOf(".")
-  return dot > 0 && FILE_EXTENSIONS.has(segment.slice(dot + 1).toLowerCase())
+  if (/^\.[a-z]/i.test(name)) return true
+  const dot = name.lastIndexOf(".")
+  return dot > 0 && FILE_EXTENSIONS.has(name.slice(dot + 1).toLowerCase())
 }
 
 function splitSegments(value: string): string[] {
@@ -176,9 +180,12 @@ function speakSegment(segment: string): string {
 
 /** A file is spoken by its name: no directory, no extension, no leading dot. */
 function speakFile(segment: string): string {
-  if (/^\.[a-z]/i.test(segment)) return speakSegment(segment.slice(1))
-  const dot = segment.lastIndexOf(".")
-  return speakSegment(dot > 0 ? segment.slice(0, dot) : segment)
+  const location = LOCATION_SUFFIX.exec(segment)
+  const name = location?.[1] ?? segment
+  const spoken = /^\.[a-z]/i.test(name)
+    ? speakSegment(name.slice(1))
+    : speakSegment(name.lastIndexOf(".") > 0 ? name.slice(0, name.lastIndexOf(".")) : name)
+  return location ? `${spoken}, ${location[2].replace(/:/g, ", ")}` : spoken
 }
 
 /** Plain words for a path token. */
