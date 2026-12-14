@@ -234,6 +234,23 @@ test("technical terms use their curated spoken forms after normalization", () =>
   assert.equal(cleanForSpeech("PyTorch/MLX."), "paitórti ême éle chiz.")
 })
 
+test("abbreviations are spoken as words, inline and in plain text", () => {
+  assert.equal(cleanForSpeech("ex. de uso"), "exemplo de uso")
+  assert.equal(cleanForSpeech("Obs.: veja o ex. 2"), "observação: veja o exemplo dois")
+  assert.equal(cleanForSpeech("p.ex. isso"), "por exemplo isso")
+  assert.equal(cleanForSpeech("aprox. 10 itens"), "aproximadamente dez itens")
+  assert.equal(cleanForSpeech("pág. 3 e págs. 10–12"), "página três e páginas dez a doze")
+  assert.equal(cleanForSpeech("Dr. Silva e Dra. Ana"), "doutor Silva e doutora Ana")
+  assert.equal(cleanForSpeech("nº 5"), "número cinco")
+  assert.equal(cleanForSpeech("fig. 2 e tab. 1"), "figura dois e tabela um")
+  assert.equal(cleanForSpeech("qtd. 10 e vlr. 20"), "quantidade dez e valor vinte")
+  assert.equal(cleanForSpeech("`ex.`"), "exemplo")
+  assert.equal(cleanForSpeech("`obs.`"), "observação")
+  assert.equal(cleanForSpeech("`p.ex.`"), "por exemplo")
+  assert.equal(cleanForSpeech("`etc.`"), "etcétera")
+  assert.equal(cleanForSpeech("`Av.`"), "avenida")
+})
+
 test("published setup reply drops the commit hash without changing existing pronunciations", () => {
   const text = "**Integrado e publicado**, no commit `9a29792`.\n\nAgora o setup baixa o Whisper pronto, verifica o SHA-256 e testa a GPU antes de ativá-lo. **Não compila nem exige CUDA Toolkit.** Também mostra porcentagem, tamanho e velocidade dos downloads."
   assert.equal(

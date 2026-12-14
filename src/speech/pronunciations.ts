@@ -40,6 +40,7 @@ export interface SpeechEngine {
   before: SpokenTable
   after: SpokenTable
   afterExact: SpokenTable
+  abbreviations: SpokenTable
   exactCaseByLower: Map<string, string>
   spokenLower: Set<string>
 }
@@ -110,12 +111,16 @@ function buildEngine(pack: PronunciationPack): SpeechEngine {
   const explicit = (key: string): boolean => exact.has(key) || statusWord(key)
   const caseSensitive = words.filter(explicit).sort(byLength).map((key) => spokenWord(key, pack.words[key], statusWord(key)))
   const caseInsensitive = words.filter((key) => !explicit(key)).sort(byLength).map((key) => spokenWord(key, pack.words[key]))
+  // Abbreviations carry their final dot or ordinal mark, so they can be
+  // recognized before a separator split (including inside inline code).
+  const abbreviationKeys = words.filter((key) => /[.º°]$/.test(key)).sort(byLength)
   const patterns = pack.patterns
   return {
     pack,
     before: compileTerms(patterns.filter((item) => item.phase === "before"), "gi"),
     after: compileTerms([...patterns.filter((item) => item.phase === "after"), ...caseInsensitive], "gi"),
     afterExact: compileTerms(caseSensitive, "g"),
+    abbreviations: compileTerms(abbreviationKeys.map((key) => spokenWord(key, pack.words[key])), "gi"),
     exactCaseByLower: new Map(pack.exactCase.map((key) => [key.toLowerCase(), key])),
     spokenLower: new Set(words.map((key) => key.toLowerCase())),
   }
@@ -133,6 +138,12 @@ export function applyTerms(text: string, table: SpokenTable): string {
     }
     return match
   })
+}
+
+/** Expand only the abbreviation entries, before separators become pauses. */
+export function applyAbbreviations(text: string, language = "pt-BR"): string {
+  const engine = speechEngine(language)
+  return engine ? applyTerms(text, engine.abbreviations) : text
 }
 
 /**

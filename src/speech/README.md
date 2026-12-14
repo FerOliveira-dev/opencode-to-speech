@@ -36,6 +36,23 @@ A chave `patterns` guarda exceções que precisam de contexto, como `.cpp`, `.ve
 
 Palavras técnicas como `risc` e `powerpc` ficam em `words` como qualquer outra.
 
+## Abreviações
+
+Abreviações também ficam em `words`, com o ponto ou o marcador ordinal na chave. O valor é o texto falado:
+
+```json
+{
+  "words": {
+    "ex.": "exemplo",
+    "obs.": "observação",
+    "pág.": "página",
+    "nº": "número"
+  }
+}
+```
+
+Como a chave termina em ponto ou ordinal, ela é reconhecida antes dos separadores virarem pausa, então funciona no texto normal e também dentro de código inline.
+
 ## Outra língua
 
 Crie `lang/<língua>.json` com a mesma estrutura e registre o arquivo em `PACKS`, dentro de `pronunciations.ts`. Hoje a camada manual só roda para português explícito; habilitar outra língua também exige liberar essa língua no fluxo de fala.

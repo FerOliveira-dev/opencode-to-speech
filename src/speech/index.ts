@@ -6,6 +6,7 @@ import { expandSnakeCase, tidySpacing, withSymbolsProtected } from "./text"
 import type { SpeechRuleOptions } from "./types"
 
 export { codeSpanCasing, splitCamelWords } from "./pronunciations"
+export { applyAbbreviations } from "./pronunciations"
 export { expandUnits } from "./units"
 export type { SpeechRuleOptions } from "./types"
 

@@ -5,7 +5,7 @@ import { marked, type Token } from "marked"
 import { initSync } from "../tools/tts-normalize/tts_normalize.js"
 import { synthesizePocket } from "./pocket"
 import type { TtsSettings } from "./settings"
-import { applyBeforeNormalization, applySpeechRules, codeSpanCasing, expandSymbols, expandUnits, splitCamelWords } from "./speech/index"
+import { applyAbbreviations, applyBeforeNormalization, applySpeechRules, codeSpanCasing, expandSymbols, expandUnits, splitCamelWords } from "./speech/index"
 
 /**
  * Text normalization is delegated to tts-normalize (MIT, WebAssembly), the
@@ -42,7 +42,7 @@ function collect(tokens: Token[], out: string[], language: string): void {
       // whole hexadecimal span is a commit hash: dropped.
       case "codespan": {
         if (typeof token.text === "string" && !/^[0-9a-f]{7,64}$/i.test(token.text)) {
-          const words = expandUnits(expandSymbols(token.text), { language })
+          const words = expandUnits(expandSymbols(applyAbbreviations(token.text, language)), { language })
             .split(/[/_.\-]+/)
             .map((word) => codeSpanCasing(word))
             .filter(Boolean)
