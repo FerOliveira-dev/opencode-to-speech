@@ -19,6 +19,18 @@ export function expandSymbols(text: string, options: SpeechRuleOptions = {}): st
   return expandPaths(text, engine ? (segment, transform) => renderSpellings(segment, engine, transform) : undefined)
 }
 
+/** Read slash/hyphen operators before ranges and inline separators consume them. */
+export function expandOperatorSeparators(text: string, options: SpeechRuleOptions = {}): string {
+  const engine = speechEngine(options.language)
+  if (!engine) return text
+  const operators: Record<string, string> = {}
+  for (const symbol of ["-", "/"]) {
+    const spoken = engine.pack.operators[symbol]
+    if (spoken !== undefined) operators[symbol] = spoken
+  }
+  return withSymbolsProtected(text, (input) => applyOperators(input, operators))
+}
+
 /** Preserve acronym casing and digits before the normalizer can rewrite them. */
 export function applyBeforeNormalization(text: string, language = "pt-BR"): string {
   const engine = speechEngine(language)
@@ -34,7 +46,7 @@ export function applySpeechRules(text: string, options: SpeechRuleOptions = {}):
   const engine = speechEngine(options.language)
   if (!engine) return text
   return withSymbolsProtected(text, (input) => {
-    let out = applyOperators(input)
+    let out = applyOperators(input, engine.pack.operators)
     out = expandSnakeCase(out)
     out = applyTerms(out, engine.after)
     out = applyAcronyms(out, engine, options)

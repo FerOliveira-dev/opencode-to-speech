@@ -20,6 +20,8 @@ export interface PronunciationPack {
   digits: Record<string, string>
   /** Unit, duration and rate tables used before number normalization. */
   units: UnitPack
+  /** Spoken operators, recognized separately from word and phrase boundaries. */
+  operators: Record<string, string>
   /** One pronunciation per word or phrase, matched as whole words. */
   words: Record<string, string>
   /** Contextual patterns that need more than a plain word match. */
@@ -109,8 +111,8 @@ function spokenWord(key: string, spoken: string): SpokenTerm {
 
 export function buildSpeechEngine(pack: PronunciationPack): SpeechEngine {
   const byLength = (a: string, b: string): number => b.length - a.length
-  const words = Object.keys(pack.words)
-  const terms = words.sort(byLength).map((key) => spokenWord(key, pack.words[key]))
+  const words = Object.keys(pack.words).sort(byLength)
+  const terms = words.map((key) => spokenWord(key, pack.words[key]))
   // Abbreviations carry their final dot or ordinal mark, so they can be
   // recognized before a separator split (including inside inline code).
   const abbreviationKeys = words.filter((key) => /[.º°]$/.test(key)).sort(byLength)

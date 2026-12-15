@@ -1,0 +1,5 @@
+Revisei o estoque antes de liberar os pedidos. Começamos com cinco unidades e vendemos duas, então o saldo foi calculado por 5 - 2. No outro depósito, distribuímos seis caixas entre duas equipes usando 6 / 2.
+
+A entrega continua na modalidade padrão enquanto quantidade ≤ 10. Acima desse limite, precisamos consultar a transportadora. Para receber o desconto, o pedido deve atender à condição valor >= 100, e o cadastro não pode estar com status != ativo.
+
+A conferência terminou às 10h30min15sec. O processamento levou 500ms, e os resultados foram salvos em src/reports/stock-summary.ts. Ainda falta revisar o pré-processamento do módulo em C++, mas os pedidos de hoje já estão liberados.

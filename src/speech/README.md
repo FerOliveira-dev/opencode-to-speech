@@ -3,11 +3,11 @@
 As regras foram separadas por tipo. Cada arquivo cuida de uma coisa só:
 
 - `units.ts` — unidades, durações, velocidades, taxas e versões, antes da normalização de números.
-- `operators.ts` — operadores de comparação e atribuição.
+- `operators.ts` — reconhece operadores de comparação, atribuição, aritméticos e lógicos; as leituras vêm de `operators` no JSON.
 - `pronunciations.ts` — carrega o JSON da língua, monta as tabelas e cuida de camelCase e código inline.
 - `spelling.ts` — aplica os nomes de letras e dígitos que vêm do JSON.
 - `numbers.ts` — padroniza separadores numéricos sem soletrar números, versões ou endereços.
-- `acronyms.ts` — quando uma palavra em maiúsculas é soletrada e quando é lida como palavra.
+- `acronyms.ts` — quando uma sigla é soletrada e quando um token é lido como palavra.
 - `paths.ts` — caminhos, rotas, URLs e nomes de arquivo.
 - `text.ts` — snake_case e limpeza de espaços.
 - `index.ts` — junta tudo na ordem correta.
@@ -29,11 +29,17 @@ Toda palavra ou frase com pronúncia própria fica em `lang/<língua>.json`, na 
 
 A chave é falada como palavra inteira, então `header` não casa dentro de `headers`. Todas as pronúncias ignoram maiúsculas e minúsculas: `CPU`, `cpu` e `Cpu` usam a mesma entrada, assim como `Mac`, `mac` e `MAC`. Não existe lista de exceções por capitalização. Entradas cuja pronúncia é a própria palavra, como `RAM`, `CUDA` e `DE`, preservam a capitalização original e impedem a soletração como sigla.
 
-O texto não é convertido para minúsculas, nem dentro de código inline. Identificadores camelCase são separados em palavras sem mudar suas letras: `cleanForSpeech` vira `clean For Speech`. Termos cadastrados, como `iPhone`, continuam inteiros antes da aplicação da pronúncia. Dentro de código inline, um trecho feito só de letras isoladas é lido pelo nome de cada letra da chave `letters`: `A, E, I, O, U` vira `á, é, í, ó, ú`.
+Operadores ficam na categoria própria `operators`, não em `words`: comparações e atribuição (`=`, `==`, `===`, `!=`, `!==`, `<`, `>`, `<=`, `>=`, `≤`, `≥` e `≠`), aritméticos (`+`, `-`, `*`, `/`) e lógicos (`&&`, `||`). A regra de operadores lê sequências completas e consulta o JSON. Comparações podem ficar coladas aos operandos, como `a>=2`. Operadores aritméticos e lógicos mantêm os limites de palavra: `a / b` é uma operação, mas `a/b`, hífens dentro de palavras e C++ não são reescritos como operações genéricas. Uma sequência sem entrada, como `=>`, `====` ou `++`, permanece intacta em vez de ser interpretada em partes. Não há exceção fixa para a leitura de `x` antes de uma atribuição: vale a pronúncia de `X` em `words`.
 
-As chaves `letters` e `digits` guardam o nome falado de cada letra e de cada dígito e fornecem as leituras usadas pelo módulo de soletração. Não cadastre em `words` entradas como `PR: "pê érre"` ou `HTTP: "agá tê tê pê"`. O módulo de siglas soletra automaticamente apenas o que não se lê como palavra: tokens sem vogal, com dígito ou com até três caracteres, como `HTTP`, `CSS`, `E2E` e `ID`. Tokens em maiúsculas com vogal e mais de três letras, como `README`, `FAIL` e `DADOS`, são lidos como palavra e não são soletrados. O módulo também reconhece plurais com `s` minúsculo, como `IDs`, e combinações de letras e números, como `E2E`, `M1` e `Q5`. A soletração roda depois da extração de caminhos e da separação de camelCase, mas antes do normalizador, para preservar a informação de maiúsculas e de cada dígito. Sequências hexadecimais de seis ou mais caracteres continuam intactas.
+Os operadores `-` e `/` também são expandidos antes das regras de unidades, da normalização de números e dos separadores de código inline. Isso impede que `5 - 2` vire um intervalo e que `6 / 2` perca a barra: as leituras são `cinco menos dois` e `seis dividido por dois`. Os demais operadores mantêm sua etapa de expansão para não mudar a concordância dos números. Um hífen ASCII separado dos operandos é subtração; intervalos compactos (`10-20`) e intervalos com meia-risca ou travessão (`10 – 20`) continuam com leitura de intervalo. Caminhos permanecem protegidos nessa etapa.
 
-Pronúncias próprias, como `GPU: "gêpêú"`, `JSON: "jêisôn"` e `WAV: "uêiv"`, continuam em `words` e têm prioridade. A comparação sem distinguir maiúsculas e minúsculas vale para esse dicionário; texto desconhecido em minúsculas não é tratado automaticamente como sigla. Por exemplo, `ID` é soletrado, mas `id` permanece como está. Isso evita soletrar palavras comuns do texto.
+O texto não é convertido para minúsculas, nem dentro de código inline. O normalizador Rust foi alterado e o WebAssembly recompilado para preservar a caixa das palavras não expandidas: `BNDES` continua `BNDES`, sem forçar soletração. Não existe restauração posterior de maiúsculas em JavaScript. Números, datas, valores e abreviações continuam sendo expandidos pelas regras do normalizador. Identificadores camelCase são separados em palavras sem mudar suas letras: `cleanForSpeech` vira `clean For Speech`. Termos cadastrados, como `iPhone`, continuam inteiros antes da aplicação da pronúncia. Dentro de código inline, um trecho feito só de letras isoladas é lido pelo nome de cada letra da chave `letters`: `A, E, I, O, U` vira `á, é, í, ó, ú`.
+
+As chaves `letters` e `digits` guardam o nome falado de cada letra e de cada dígito e fornecem as leituras usadas pelo módulo de soletração. Não cadastre em `words` entradas como `PR: "pê érre"` ou `HTTP: "agá tê tê pê"`. O módulo de siglas considera tokens de duas a oito letras ASCII maiúsculas ou dígitos, com ao menos uma letra. Tokens sem vogal, com dígito ou com até três caracteres, como `HTTP`, `CSS`, `E2E` e `ID`, são soletrados quando não têm leitura cadastrada. Tokens em maiúsculas com vogal e mais de três letras, como `README`, `FAIL` e `DADOS`, são lidos como palavra e não são soletrados. O módulo também reconhece plurais com `s` minúsculo, como `IDs`. A soletração roda depois da extração de caminhos e da separação de camelCase, antes e depois do normalizador. O módulo de siglas não soletra sequências hexadecimais maiúsculas de seis ou mais caracteres; a remoção de hashes acontece separadamente na extração da prosa.
+
+Não há soletração automática de tokens minúsculos nem conversão prévia deles para maiúsculas. `pt`, `br`, `fr`, `html`, `tts` e `cpp` permanecem como estão quando não têm leitura própria cadastrada. `PT`, `BR`, `FR`, `HTML`, `TTS` e `CPP` continuam sujeitos ao motor de siglas. As exceções vêm de entradas explícitas do JSON, não da ausência de vogais.
+
+Pronúncias próprias, como as de `GPU`, `JSON` e `WAV`, continuam em `words` e têm prioridade, com os valores definidos pelo usuário. A comparação sem distinguir maiúsculas e minúsculas vale para esse dicionário: `GPU` e `gpu` usam a mesma entrada. Já `ID` é soletrado e `id` permanece como está porque não há entrada própria para eles e a regra automática só reconhece maiúsculas.
 
 O nome da letra `E` na soletração usa o som aberto de `letters`: `é`. Isso vale dentro de siglas soletradas, como `E2E`, e dentro de código inline quando o trecho contém só letras isoladas. Em texto comum, o `E` isolado e a conjunção `e` não recebem essa substituição; a leitura contextual fica a cargo do TTS. Os nomes de outras letras, como `bê`, `cê` e `dê`, não são alterados.
 
@@ -57,13 +63,27 @@ A chave `patterns` guarda exceções que precisam de contexto, como `.cpp`, `.ve
 
 Para soletrar um padrão, use `spelling` no lugar de `spoken`: `.cpp` usa `"spelling": "CPP"` e passa pelo mesmo módulo das siglas, sem inserir pausas artificiais. Qualquer padrão com `spelling` é reconhecido antes de perder pontuação, separar camelCase ou normalizar números, tanto em texto comum quanto entre crases. Essa proteção é automática: não exige `inline: true` e independe de `phase`. Para padrões com `spoken`, como `SHA-` seguido de número, `inline: true` continua reconhecendo o padrão antes dos separadores entre crases.
 
-O campo `spelling` recebe os caracteres originais, como `CPP`, e não seus nomes já escritos, como `cê pê pê`. Na extração de caminhos, a regra atua sobre os segmentos que serão falados, ainda com sua pontuação original. Uma extensão marcada para soletração tem prioridade sobre a omissão de extensões; diretórios descartados, domínio, consulta e fragmento de URLs continuam silenciosos. O mecanismo vale para qualquer padrão cadastrado, não só extensões. Não há exceção para a palavra isolada `cpp`: texto desconhecido em minúsculas continua sem soletração automática.
+O campo `spelling` recebe os caracteres originais, como `CPP`, e não seus nomes já escritos, como `cê pê pê`. Na extração de caminhos, a regra atua sobre os segmentos que serão falados, ainda com sua pontuação original. Uma extensão marcada para soletração tem prioridade sobre a omissão de extensões; diretórios descartados, domínio, consulta e fragmento de URLs continuam silenciosos. O mecanismo vale para qualquer padrão cadastrado, não só extensões. `.cpp` tem um padrão explícito de soletração e `CPP` é uma sigla; a palavra minúscula isolada `cpp` não é soletrada automaticamente.
 
 Em rotas, todos os segmentos serão falados, então os padrões são reconhecidos no caminho inteiro antes da divisão pelas barras. Um padrão como `tag/id` pode ser soletrado em `rota /api/tag/id`. Em arquivos, diretórios e URLs, só o último segmento é retido; um padrão que inclua trechos descartados não se aplica. Assim, cadastrar `tag/id` não faz o diretório `tag` voltar à fala em `pasta/tag/id.js`.
 
 Datas completas com barras e ano de quatro dígitos, como `10/12/2026`, também são preservadas entre crases para o normalizador fazer a leitura contextual da data. Barras de outros identificadores continuam seguindo as regras de caminhos e separadores.
 
 Palavras técnicas como `risc` e `powerpc` ficam em `words` como qualquer outra.
+
+## Normalizador, horários e limpeza
+
+O WebAssembly em `tools/tts-normalize` é multilíngue e usa suas próprias regras Rust; ele não lê nosso `pt-BR.json`. O JSON alimenta a camada TypeScript, incluindo pronúncias, operadores e unidades. Os patches locais, a origem do código e o procedimento de recompilação ficam no [README do normalizador](../../tools/tts-normalize/README.md).
+
+Horários em português usam unidades explícitas: `10h30`, `10:30` e `10h30min` têm a mesma leitura; `10:30:15`, `10h30min15s` e `10h30min15sec` incluem segundos. Minutos e segundos zerados são omitidos, `00:00` vira `meia-noite` e as unidades concordam em singular e plural. Os sufixos de horário não substituem a lista de durações: `30min`, `15s` e `500ms` continuam passando pelas regras de `units.durations`.
+
+A extração de Markdown remove hashes por uma função central: em prosa, tokens hexadecimais autônomos de 7 a 64 caracteres precisam misturar letras e dígitos; um trecho inteiro de código inline com 7 a 64 caracteres hexadecimais é descartado mesmo quando contém só letras ou só números. Números e palavras hexadecimais em prosa não são descartados por essa regra. Uma lista explícita de símbolos visuais, como setas, marcadores geométricos e marcas de status, é substituída por espaços, sem remover categorias Unicode inteiras.
+
+## Caso aprovado para regressão
+
+O texto natural aprovado em áudio pelo usuário está em `tests/fixtures/approved-stock-reply.txt`, e a saída esperada da limpeza está em `tests/fixtures/approved-stock-reply.speech.txt`. O teste em `tests/libra-clean.test.mjs` compara o texto completo, uma variação com operadores, horário, duração e caminho em código inline e a preservação das palavras na divisão em trechos. C++ permanece em prosa nas duas versões, como no texto aprovado.
+
+Esses testes validam a entrada enviada à voz, não a qualidade da síntese. A aprovação auditiva do texto é uma referência manual, não uma garantia de que toda geração futura terá a mesma pronúncia. Uma transcrição automática que deixe de registrar uma palavra não comprova, por si só, que o áudio a omitiu.
 
 ## Abreviações
 
@@ -86,4 +106,4 @@ Como a chave termina em ponto ou ordinal, ela é reconhecida antes dos separador
 
 Crie `lang/<língua>.json` com a mesma estrutura e registre o arquivo em `PACKS`, dentro de `pronunciations.ts`. Hoje a camada manual só roda para português explícito; habilitar outra língua também exige liberar essa língua no fluxo de fala.
 
-Depois de editar o JSON, reinicie o serviço ou o aplicativo para o plugin recarregar o arquivo.
+Depois de editar o JSON ou substituir o WebAssembly recompilado, reinicie o serviço ou recarregue o aplicativo: tanto o dicionário quanto a instância do normalizador ficam carregados na memória.

@@ -142,6 +142,26 @@
       "frames"
     ]
   },
+  "operators": {
+    "+": "mais",
+    "-": "menos",
+    "*": "vezes",
+    "/": "dividido por",
+    "=": "igual",
+    "==": "igual a",
+    "===": "estritamente igual a",
+    "!=": "diferente de",
+    "!==": "estritamente diferente de",
+    "<": "menor que",
+    ">": "maior que",
+    "<=": "menor ou igual a",
+    ">=": "maior ou igual a",
+    "≤": "menor ou igual a",
+    "≥": "maior ou igual a",
+    "≠": "diferente de",
+    "&&": "e",
+    "||": "ou"
+  },
   "words": {
     "B": "bê",
     "C": "cê",
@@ -165,18 +185,6 @@
     "Y": "ípsolôn",
     "Z": "zê",
 
-    "+": "mais",
-    "-": "menos",
-    "*": "vezes",
-    "/": "dividido por",
-    "=": "igual",
-    "==": "igual a",
-    "===": "estritamente igual a",
-    "!=": "diferente de",
-    "!==": "estritamente diferente de",
-    "&&": "e",
-    "||": "ou",
-
     "MED": "médi",
     "GMUD": "gêmúdi",
     "GMUDs": "gêmúdis",
@@ -196,7 +204,7 @@
     "CEP": "cépe",
     "SHA": "chá",
     "IP": "ípê",
-    "CSS": "cê éssésse",
+    "CSS": "cê ésse ésse",
 
     "CANCELLED": "cânsseld",
     "CANCELED": "cânsseld",
@@ -223,7 +231,7 @@
     "SUS": "sús",
     "PIX": "píquis",
     "TED": "tédi",
-    "INSS": "íênéssésse",
+    "INSS": "íênésseésse",
 
     "risc": "rísqui",
     "riscv": "rísqui vê",
@@ -259,7 +267,7 @@
     "Mac": "méqui",
     "MacBook": "méqui búqui",
     "iMac": "ai méqui",
-    "iPhone": "aifôun",
+    "iPhone": "aifône",
     "iPad": "aipédi",
     "Apple Watch": "épou uótch",
     "Apple Silicon": "épou sílicom",
@@ -379,8 +387,8 @@
 
     "executei": "eze cu tei",
     "reexecutei": "re eze cu tei",
-    "hexadecimal": "héquissadêcimal",
-    "hexadecimais": "héquissadêcimais",
+    "hexadecimal": "héquissa dêcimal",
+    "hexadecimais": "héquissa dêcimais",
 
     "ex.": "exemplo",
     "p.ex.": "por exemplo",

@@ -1,0 +1,135 @@
+diff --git a/crates/tts-normalize/src/lang/pt.rs b/crates/tts-normalize/src/lang/pt.rs
+--- a/crates/tts-normalize/src/lang/pt.rs
++++ b/crates/tts-normalize/src/lang/pt.rs
+@@ -6,6 +6,46 @@
+ 
+ pub(crate) struct Portuguese;
+ 
++impl Portuguese {
++    /// Explicit clock units, with feminine hours and masculine minutes/seconds.
++    fn clock_time(&self, hours: u64, minutes: u64, seconds: u64) -> Option<String> {
++        if hours > 24
++            || minutes > 59
++            || seconds > 59
++            || (hours == 24 && (minutes != 0 || seconds != 0))
++        {
++            return None;
++        }
++        let hour = if hours == 0 && minutes == 0 {
++            "meia-noite".to_string()
++        } else {
++            format!(
++                "{} {}",
++                self.cardinal_feminine(&hours.to_string())?,
++                if hours == 1 { "hora" } else { "horas" }
++            )
++        };
++        let mut parts = vec![hour];
++        for (value, singular, plural) in [
++            (minutes, "minuto", "minutos"),
++            (seconds, "segundo", "segundos"),
++        ] {
++            if value != 0 {
++                parts.push(format!(
++                    "{} {}",
++                    self.cardinal(&value.to_string())?,
++                    if value == 1 { singular } else { plural }
++                ));
++            }
++        }
++        if parts.len() == 1 {
++            return parts.pop();
++        }
++        let last = parts.pop()?;
++        Some(format!("{} e {last}", parts.join(", ")))
++    }
++}
++
+ /// The books of the Bible, for "João 3:16".
+ const BIBLE_BOOKS: &[&str] = &[
+     "Gênesis",
+@@ -483,18 +523,13 @@
+         amount(self, currency, int, cents)
+     }
+ 
+-    /// "doze e trinta", "doze horas e trinta" for "12h30", and "zero hora" at midnight.
+-    fn time(&self, hours: u64, minutes: u64, hours_word: bool) -> Option<String> {
+-        let hour = self.cardinal_feminine(&hours.to_string())?;
+-        let hour = match (hours_word || hours == 0, hours >= 2) {
+-            (true, true) => format!("{hour} horas"),
+-            (true, false) => format!("{hour} hora"),
+-            (false, _) => hour,
+-        };
+-        Some(match minutes {
+-            0 => hour,
+-            m => format!("{hour} e {}", self.cardinal(&m.to_string())?),
+-        })
++    /// Both "12:30" and "12h30" use explicit hour and minute units.
++    fn time(&self, hours: u64, minutes: u64, _hours_word: bool) -> Option<String> {
++        self.clock_time(hours, minutes, 0)
++    }
++
++    fn time_with_seconds(&self, hours: u64, minutes: u64, seconds: u64) -> Option<String> {
++        self.clock_time(hours, minutes, seconds)
+     }
+ 
+     fn date(&self, day: u64, month: u64, year: &str, _: &str) -> Option<String> {
+diff --git a/crates/tts-normalize/src/language.rs b/crates/tts-normalize/src/language.rs
+--- a/crates/tts-normalize/src/language.rs
++++ b/crates/tts-normalize/src/language.rs
+@@ -481,6 +481,12 @@
+         None
+     }
+ 
++    /// A time with explicit seconds. Unsupported languages leave the token unchanged.
++    fn time_with_seconds(&self, hours: u64, minutes: u64, seconds: u64) -> Option<String> {
++        let _ = (hours, minutes, seconds);
++        None
++    }
++
+     /// A date written with digits; `previous` is the word before it.
+     fn date(&self, day: u64, month: u64, year: &str, previous: &str) -> Option<String> {
+         let _ = (day, month, year, previous);
+diff --git a/crates/tts-normalize/src/lib.rs b/crates/tts-normalize/src/lib.rs
+--- a/crates/tts-normalize/src/lib.rs
++++ b/crates/tts-normalize/src/lib.rs
+@@ -773,7 +773,7 @@
+         Match::new(end, spoken)
+     }
+ 
+-    /// "12:30", "12h30", "12.30 Uhr", and a chapter and verse after a name: "Jean 3:16".
++    /// "12:30", "12:30:15", "12h30", "12.30 Uhr", and references such as "Jean 3:16".
+     fn time_or_reference(&self, i: usize) -> Option<Match> {
+         let hours = self.digits_at(i);
+         if hours.len() > 3 {
+@@ -783,6 +783,10 @@
+         if self.char(j) == Some(':') && self.digit(j + 1) {
+             let minutes = self.digits_at(j + 1);
+             let end = j + 1 + minutes.len();
++            // Three clock components are not a chapter-and-verse reference.
++            if self.char(end) == Some(':') && self.digit(end + 1) {
++                return self.clock(&hours, &minutes, end, false);
++            }
+             let previous = self.previous_word(i);
+             let is_reference = previous.chars().next().is_some_and(char::is_uppercase)
+                 && !self.lang.is_time_word(&previous)
+@@ -867,8 +871,18 @@
+         if h > 24 || minutes.len() != 2 || m > 59 {
+             return None;
+         }
+-        let mut spoken = self.lang.time(h, m, hours_word)?;
+         let mut end = end;
++        let mut spoken = if self.char(end) == Some(':') && self.digit(end + 1) {
++            let seconds = self.digits_at(end + 1);
++            let s: u64 = seconds.parse().ok()?;
++            if seconds.len() != 2 || s > 59 {
++                return None;
++            }
++            end += 1 + seconds.len();
++            self.lang.time_with_seconds(h, m, s)?
++        } else {
++            self.lang.time(h, m, hours_word)?
++        };
+         let hour_word = self.data.hour_word_after;
+         if !hour_word.is_empty() && self.next_word(end) == hour_word {
+             end += 1 + hour_word.chars().count();

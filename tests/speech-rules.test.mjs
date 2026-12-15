@@ -17,10 +17,10 @@ const { expandSymbols, expandUnits, applySpeechRules, normalizeStandaloneNumbers
 /** One row per surviving manual rule: [name, input, expected]. */
 const KEPT = [
   ["1 · operador diferente de", "a != b", "a diferente de bê"],
-  ["1 · operador diferente de estrito", "a !== b", "a diferente de bê"],
+  ["1 · operador diferente de estrito", "a !== b", "a estritamente diferente de bê"],
   ["1 · menor ou igual", "a <= 2", "a menor ou igual a 2"],
   ["1 · maior ou igual", "a >= 2", "a maior ou igual a 2"],
-  ["28 · igualdade isolada", "x = 1", "xis igual a 1"],
+  ["28 · igualdade isolada", "x = 1", "chiz igual 1"],
   ["3 · snake_case vira espaço", "minha_variavel", "minha variavel"],
   ["11 · HTTPS soletrado", "HTTPS", "agá tê tê pê ésse"],
   ["11 · HTTP soletrado", "HTTP", "agá tê tê pê"],
@@ -54,6 +54,26 @@ for (const [name, input, expected] of KEPT) {
     assert.equal(applySpeechRules(input), expected)
   })
 }
+
+test("dictionary operators handle adjacent operands and preserve unknown compounds", () => {
+  for (const [operator, spoken] of [
+    ["<", "menor que"], [">", "maior que"],
+    ["<=", "menor ou igual a"], [">=", "maior ou igual a"],
+    ["≤", "menor ou igual a"], ["≥", "maior ou igual a"], ["≠", "diferente de"],
+    ["=", "igual"], ["==", "igual a"], ["===", "estritamente igual a"],
+    ["!=", "diferente de"], ["!==", "estritamente diferente de"],
+  ]) {
+    assert.equal(applySpeechRules(`a${operator}2`), `a ${spoken} 2`, operator)
+    assert.equal(applySpeechRules(`a ${operator} 2`), `a ${spoken} 2`, operator)
+  }
+  assert.equal(applySpeechRules("x=1"), "chiz igual 1")
+  for (const text of ["a=>2", "a====2", "a<>2", "<<", ">>", "https://example.com/a>=2"]) {
+    assert.equal(applySpeechRules(text), text, text)
+  }
+  assert.equal(applySpeechRules("a + 2 && a / 2 || a - 2"), "a mais 2 e a dividido por 2 ou a menos 2")
+  assert.equal(applySpeechRules("a * 2"), "a vezes 2")
+  assert.equal(applySpeechRules("a+b a/b a&&b a||b pré-processamento"), "a+bê a/b a&&bê a||bê pré-processamento")
+})
 
 test("regra 4 · duração com singular e plural", () => {
   assert.equal(expandUnits("1 s"), "1 segundo")
@@ -195,7 +215,7 @@ test("Apple nomenclature · devices, chips and systems", () => {
     ["Mac", "méqui"],
     ["MacBook", "méqui búqui"],
     ["iMac", "ai méqui"],
-    ["iPhone", "aifôun"],
+    ["iPhone", "aifône"],
     ["iPad", "aipédi"],
     ["Apple Watch", "épou uótch"],
     ["Apple Silicon", "épou sílicom"],
@@ -281,8 +301,8 @@ test("spelling-only acronyms do not need entries in the pronunciation dictionary
 })
 
 test("automatic spelling respects known readings, prose, Unicode boundaries and hashes", () => {
-  assert.equal(applySpeechRules("NASA IBGE INSS"), "NASA IBGE íênéssésse")
-  assert.equal(applySpeechRules("NASA IBGE INSS TTS SSL"), "NASA IBGE íênéssésse tê tê ésse ésse ésse éle")
+  assert.equal(applySpeechRules("NASA IBGE INSS"), "NASA IBGE íênésseésse")
+  assert.equal(applySpeechRules("NASA IBGE INSS TTS SSL"), "NASA IBGE íênésseésse tê tê ésse ésse ésse éle")
   assert.equal(applySpeechRules("GPU gpu JSON json WAV wav AI"), "gêpeú gêpeú djêisôn djêisôn uêiv uêiv êi ái")
   assert.equal(applySpeechRules("id pr http cpp q5 E2Extra"), "id pr http cpp q5 E2Extra")
   assert.equal(applySpeechRules("ATENÇÃO PRÉ DE eu"), "ATENÇÃO PRÉ dê é eu")
@@ -292,10 +312,10 @@ test("automatic spelling respects known readings, prose, Unicode boundaries and 
 
 test("uppercase words with a vowel are read as words, never letter by letter", () => {
   assert.equal(applySpeechRules("FAIL PASS LICENSE DATABASE"), "FAIL PASS LICENSE DATABASE")
-  assert.equal(applySpeechRules("NASA INSS IBGE"), "NASA íênéssésse IBGE")
+  assert.equal(applySpeechRules("NASA INSS IBGE"), "NASA íênésseésse IBGE")
   assert.equal(applySpeechRules("READs SKIP STOP"), "READs SKIP STOP")
   // Short tokens, digits and vowel-less letter groups keep the letter spelling.
-  assert.equal(applySpeechRules("ID API URL CSS TTS"), "í dê á pê í ú érre éle cê éssésse tê tê ésse")
+  assert.equal(applySpeechRules("ID API URL CSS TTS"), "í dê á pê í ú érre éle cê ésse ésse tê tê ésse")
   assert.equal(applySpeechRules("E2E 2FA Q5"), "é dois é dois éfe á quê cinco")
 })
 
