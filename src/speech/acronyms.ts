@@ -2,6 +2,9 @@ import { spellLetters } from "./spelling"
 import type { SpeechEngine } from "./pronunciations"
 import type { SpeechRuleOptions } from "./types"
 
+/** A vowel makes a longer uppercase token readable as a word instead of letters. */
+const VOWEL = /[AEIOUÁÀÂÃÉÊÍÓÔÕÚÜ]/
+
 /** Known pronunciations win; unknown uppercase acronyms are spelled automatically. */
 export function applyAcronyms(text: string, engine: SpeechEngine, options: SpeechRuleOptions = {}): string {
   // Protect whole phrases too: SILICON in APPLE SILICON must not be spelled.
@@ -19,6 +22,9 @@ export function applyAcronyms(text: string, engine: SpeechEngine, options: Speec
       const plural = word.endsWith("s")
       const base = plural ? word.slice(0, -1) : word
       if (base.length >= 6 && /^[0-9A-F]+$/.test(base)) return word
+      // Four or more letters with a vowel read as a word: READ, DADOS, PASS.
+      // Shorter tokens stay letters: ID, URL, API; digits always do.
+      if (base.length > 3 && !/[0-9]/.test(base) && VOWEL.test(base)) return word
       return spellLetters(base, engine.pack) + (plural ? "s" : "")
     },
   )

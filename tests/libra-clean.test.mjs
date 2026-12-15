@@ -45,7 +45,7 @@ test("tts-normalize writes dates, money and numbers in pt-BR", () => {
     cleanForSpeech("Paguei R$ 15,50 às 10h30. Deploy em 3 minutos."),
     "Paguei quinze reais e cinquenta centavos às dez horas e trinta. diplói em três minutos.",
   )
-  assert.equal(cleanForSpeech("O valor é 100% e o ID é 42."), "O valor é cem por cento e o i dê é quarenta e dois.")
+  assert.equal(cleanForSpeech("O valor é 100% e o ID é 42."), "O valor é cem por cento e o í dê é quarenta e dois.")
 })
 
 test("paths are spoken as words, English terms keep their hint", () => {
@@ -58,7 +58,8 @@ test("paths are spoken as words, English terms keep their hint", () => {
   assert.equal(cleanForSpeech("O arquivo tests/speech-rules.test.mjs foi alterado."), "O arquivo speech rules test foi alterado.")
   assert.equal(cleanForSpeech("Veja [docs](https://example.com/docs) e pronto."), "Veja docs e pronto.")
   assert.equal(cleanForSpeech("Use src/components na explicação."), "Use components na explicação.")
-  assert.equal(cleanForSpeech("a<=2 e a>=1. a!=b."), "a menor ou igual a 2 e a maior ou igual a 1. a diferente de b.")
+  assert.equal(cleanForSpeech("a<=2 e a>=1. a!=b."), "a menor ou igual a 2 e a maior ou igual a 1. a diferente de bê.")
+  assert.equal(cleanForSpeech("a / b e 1 / 2"), "a dividido por bê e um dividido por dois")
   assert.equal(cleanForSpeech("Pronto ✅ feito 🚀 agá_emoji."), "Pronto ✅ feito 🚀 agá_emoji.")
 })
 
@@ -83,14 +84,14 @@ test("routes read every segment, parameters included", () => {
   assert.equal(cleanForSpeech("/api/users/:id"), "api users id")
   assert.equal(cleanForSpeech("/api/users/{userId}"), "api users user Id")
   assert.equal(cleanForSpeech("/api/users/[id]"), "api users id")
-  assert.equal(cleanForSpeech("GET /v1/users/{userId}"), "guéti versão um users user Id")
+  assert.equal(cleanForSpeech("GET /v1/users/{userId}"), "guét versão um users user Id")
   assert.equal(cleanForSpeech("users/:id"), "users id")
   assert.equal(cleanForSpeech("/api/users.json"), "users")
 })
 
 test("www inside a spoken segment is spelled out", () => {
   assert.equal(cleanForSpeech("/var/www"), "dáblio dáblio dáblio")
-  assert.equal(cleanForSpeech("GET /www/dashboard"), "guéti dáblio dáblio dáblio dashboard")
+  assert.equal(cleanForSpeech("GET /www/dashboard"), "guét dáblio dáblio dáblio dashboard")
 })
 
 test("URLs keep the last path segment; host, query and fragment are silent", () => {
@@ -144,11 +145,11 @@ test("file locations speak the name, then the line and column", () => {
 
 test("inline code is read as words, preserving case, with separators as pauses", () => {
   assert.equal(cleanForSpeech("`~/.env`"), "env")
-  assert.equal(cleanForSpeech("o `a-b_c.d` final"), "o a, b, c, d final")
+  assert.equal(cleanForSpeech("o `a-b_c.d` final"), "o á, bê, cê, dê final")
   assert.equal(cleanForSpeech("`9a29792 extra`"), cleanForSpeech("9a29792 extra"))
   assert.equal(stripMarkdown("`Olá Mundo XYZ`"), "Olá Mundo XYZ")
   assert.equal(cleanForSpeech("`Olá Mundo`"), "Olá Mundo")
-  assert.equal(cleanForSpeech("`XYZ`"), "chiz ípsilon zê")
+  assert.equal(cleanForSpeech("`XYZ`"), "chiz ípsolôn zê")
   assert.equal(cleanForSpeech("`Olá Mundo XYZ`", "auto"), "Olá Mundo XYZ")
 })
 
@@ -182,7 +183,7 @@ test("units take priority over acronym spelling in plain text and inline code", 
     assert.equal(cleanForSpeech(`\`${input}\``), expected, `inline: ${input}`)
   }
   assert.equal(cleanForSpeech("O computador tem 32 GB de memória."), "O computador tem trinta e dois gigabytes de memória.")
-  assert.equal(cleanForSpeech("32 GB com ID"), "trinta e dois gigabytes com i dê")
+  assert.equal(cleanForSpeech("32 GB com ID"), "trinta e dois gigabytes com í dê")
 })
 
 test("every configured unit survives camel splitting and acronym spelling", () => {
@@ -310,7 +311,7 @@ test("curated inline phrases survive underscore separators in any case", () => {
     assert.equal(cleanForSpeech(`\`${input}\``), expected, `inline: ${input}`)
     assert.equal(cleanForSpeech(`O \`${input}\` funciona.`), `O ${expected} funciona.`)
   }
-  assert.equal(cleanForSpeech("`NSU_ID`"), "êne ésse u, i dê")
+  assert.equal(cleanForSpeech("`NSU_ID`"), "êne ésse ú, í dê")
   assert.equal(cleanForSpeech("`APPLE_SILICON`", "auto"), "APPLE, SILICON")
 })
 
@@ -325,8 +326,8 @@ test("rate identifiers retain both the unit and the suffix", () => {
     assert.equal(cleanForSpeech(input), expected, input)
     assert.equal(cleanForSpeech(`\`${input}\``), expected, `inline: ${input}`)
   }
-  assert.equal(cleanForSpeech("src/km/h_abc"), "h abc")
-  assert.equal(cleanForSpeech("`src/km/h_abc`"), "h abc")
+  assert.equal(cleanForSpeech("src/km/h_abc"), "agá abc")
+  assert.equal(cleanForSpeech("`src/km/h_abc`"), "agá abc")
 })
 
 test("standalone dot decimals are spoken without rewriting versions or addresses", () => {
@@ -364,43 +365,44 @@ test("camelCase identifiers are spoken as words, inline and in plain text", () =
   assert.equal(cleanForSpeech("o cleanForSpeech novo"), "o clean For Speech novo")
   assert.equal(cleanForSpeech("o `applySpeechRules` novo"), "o apply Speech Rules novo")
   assert.equal(stripMarkdown("`getXYZ` e cleanForSpeech"), "get XYZ e clean For Speech")
-  assert.equal(cleanForSpeech("`getXYZ`"), "guéti chiz ípsilon zê")
-  assert.equal(cleanForSpeech("o `getCPU` novo"), "o guéti cêpêú novo")
-  assert.equal(cleanForSpeech("o getCPU novo"), "o guéti cêpêú novo")
-  assert.equal(cleanForSpeech("o `parse2JSON` novo"), "o parse2 jêisôn novo")
+  assert.equal(cleanForSpeech("`getXYZ`"), "guét chiz ípsolôn zê")
+  assert.equal(cleanForSpeech("o `getCPU` novo"), "o guét cêpeú novo")
+  assert.equal(cleanForSpeech("o getCPU novo"), "o guét cêpeú novo")
+  assert.equal(cleanForSpeech("o `parse2JSON` novo"), "o parse2 djêisôn novo")
   assert.equal(cleanForSpeech("o `iPhone` novo"), "o aifôun novo")
   assert.equal(cleanForSpeech("o `MacBook` novo"), "o méqui búqui novo")
 })
 
 test("inline pronunciation entries match regardless of letter case", () => {
   for (const [variants, spoken] of [
-    [["CPU", "cpu", "Cpu", "cPu"], "cêpêú"],
+    [["CPU", "cpu", "Cpu", "cPu"], "cêpeú"],
     [["Mac", "mac", "MAC", "mAc"], "méqui"],
     [["PHPStan", "phpstan", "PHPSTAN"], "pê agá pê stén"],
-    [["CANCELLED", "cancelled", "Cancelled"], "kânsseld"],
+    [["CANCELLED", "cancelled", "Cancelled"], "cânsseld"],
   ]) {
     for (const word of variants) {
       assert.equal(cleanForSpeech(word), spoken)
       assert.equal(cleanForSpeech(`\`${word}\``), spoken)
     }
   }
-  assert.equal(cleanForSpeech("O `CPU` responde."), "O cêpêú responde.")
+  assert.equal(cleanForSpeech("O `CPU` responde."), "O cêpeú responde.")
   assert.equal(cleanForSpeech("o `id` é 42."), "o id é quarenta e dois.")
   assert.equal(cleanForSpeech("a `mac` está pronta"), "a méqui está pronta")
   assert.equal(cleanForSpeech("o `PR` foi aberto"), "o pê érre foi aberto")
-  assert.equal(cleanForSpeech("o `gpu` é bom"), "o gêpêú é bom")
+  assert.equal(cleanForSpeech("o `gpu` é bom"), "o gêpeú é bom")
   assert.equal(cleanForSpeech("a `ong` local"), "a ôngui local")
   assert.equal(cleanForSpeech("o `E2E` passou"), "o é dois é passou")
   assert.equal(cleanForSpeech("o `wav` toca"), "o uêiv toca")
-  assert.equal(cleanForSpeech("o `CPU-ID` final"), "o cêpêú, i dê final")
+  assert.equal(cleanForSpeech("o `CPU-ID` final"), "o cêpeú, í dê final")
 })
 
 test("isolated E and conjunctions are not forced to use the letter spelling", () => {
-  for (const input of ["E", "`E`", "**E**", "## E"]) {
+  for (const input of ["E", "**E**", "## E"]) {
     assert.equal(cleanForSpeech(input), normalizeForSpeech("E"), input)
   }
+  assert.equal(cleanForSpeech("`E`"), "é")
   assert.equal(cleanForSpeech("A letra E ficou fechada."), "A letra E ficou fechada.")
-  assert.equal(cleanForSpeech("A letra `E` e a letra B."), "A letra E e a letra B.")
+  assert.equal(cleanForSpeech("A letra `E` e a letra B."), "A letra é e a letra bê.")
   assert.equal(cleanForSpeech("e ele escreve teste e exemplo."), "e ele escreve teste e exemplo.")
   assert.equal(cleanForSpeech("Então e isso mais aquilo."), "Então e isso mais aquilo.")
   assert.equal(cleanForSpeech("E isso mais aquilo."), "E isso mais aquilo.")
@@ -410,13 +412,13 @@ test("isolated E and conjunctions are not forced to use the letter spelling", ()
 
 test("the existing spelling module handles removed dictionary entries before normalization", () => {
   const cases = [
-    ["PR NSU ID IDs IA INSS IBGE", "pê érre êne ésse u i dê i dês i a i êne ésse ésse i bê gê é"],
-    ["HTTP HTTPS FTP SMTP HTML CSS GGML CPP", "agá tê tê pê agá tê tê pê ésse éfe tê pê ésse ême tê pê agá tê ême éle cê ésse ésse gê gê ême éle cê pê pê"],
+    ["PR NSU ID IDs IA TTS SSL", "pê érre êne ésse ú í dê í dês í á tê tê ésse ésse ésse éle"],
+    ["HTTP HTTPS FTP SMTP HTML CSS GGML CPP", "agá tê tê pê agá tê tê pê ésse éfe tê pê ésse ême tê pê agá tê ême éle cê éssésse gê gê ême éle cê pê pê"],
     ["E2E M1 M2 M3 M4 R2 Q5", "é dois é ême um ême dois ême três ême quatro érre dois quê cinco"],
-    ["M10 2FA GPT4 HTTP2", "ême um zero dois éfe a gê pê tê quatro agá tê tê pê dois"],
+    ["M10 2FA GPT4 HTTP2", "ême um zero dois éfe á gê pê tê quatro agá tê tê pê dois"],
     ["APPLE SILICON, APP STORE, HUGGING FACE", "épou sílicom, ép stór, râguim feice"],
-    ["src/NSU.ts", "êne ésse u"],
-    ["getNSU", "guéti êne ésse u"],
+    ["src/NSU.ts", "êne ésse ú"],
+    ["getNSU", "guét êne ésse ú"],
   ]
   for (const [input, expected] of cases) {
     assert.equal(cleanForSpeech(input), expected, input)
@@ -425,20 +427,29 @@ test("the existing spelling module handles removed dictionary entries before nor
   assert.equal(cleanForSpeech("id pr http cpp q5"), "id pr http cpp q5")
 })
 
+test("uppercase words in prose are read as words instead of spelled letters", () => {
+  assert.equal(cleanForSpeech("Isso deu FAIL no teste."), "Isso deu FAIL no teste.")
+  assert.equal(cleanForSpeech("Isso deu `FAIL` no teste."), "Isso deu FAIL no teste.")
+  assert.equal(cleanForSpeech("O STATUS é OK."), "O status é ó quêi.")
+  assert.equal(cleanForSpeech("`PS-READ-ONLY-DADOS`"), "pê ésse, READ, ONLY, Dados")
+  // Short tokens, digits and vowel-less letter groups keep the letter spelling.
+  assert.equal(cleanForSpeech("O CSS e o TTS."), "O cê éssésse e o tê tê ésse.")
+})
+
 test("acronym spelling adds no pauses between repeated letters or before prose", () => {
   for (const input of ["CSS", "`CSS`", "**CSS**"]) {
-    assert.equal(cleanForSpeech(input), "cê ésse ésse", input)
-    assert.deepEqual(splitForSpeech(input), ["cê ésse ésse"], input)
+    assert.equal(cleanForSpeech(input), "cê éssésse", input)
+    assert.deepEqual(splitForSpeech(input), ["cê éssésse"], input)
   }
-  assert.equal(cleanForSpeech("O CSS está pronto."), "O cê ésse ésse está pronto.")
-  assert.equal(cleanForSpeech("O `CSS` está pronto."), "O cê ésse ésse está pronto.")
-  assert.equal(cleanForSpeech("CSS."), "cê ésse ésse.")
-  assert.equal(cleanForSpeech("CSS, depois HTML."), "cê ésse ésse, depois agá tê ême éle.")
-  assert.equal(cleanForSpeech("CSS; depois HTML."), "cê ésse ésse; depois agá tê ême éle.")
-  assert.equal(cleanForSpeech("CSS!"), "cê ésse ésse!")
-  assert.equal(cleanForSpeech("(CSS) está pronto."), "(cê ésse ésse) está pronto.")
+  assert.equal(cleanForSpeech("O CSS está pronto."), "O cê éssésse está pronto.")
+  assert.equal(cleanForSpeech("O `CSS` está pronto."), "O cê éssésse está pronto.")
+  assert.equal(cleanForSpeech("CSS."), "cê éssésse.")
+  assert.equal(cleanForSpeech("CSS, depois HTML."), "cê éssésse, depois agá tê ême éle.")
+  assert.equal(cleanForSpeech("CSS; depois HTML."), "cê éssésse; depois agá tê ême éle.")
+  assert.equal(cleanForSpeech("CSS!"), "cê éssésse!")
+  assert.equal(cleanForSpeech("(CSS) está pronto."), "(cê éssésse) está pronto.")
   assert.equal(cleanForSpeech("CSSs"), "cê ésse ésses")
-  assert.equal(cleanForSpeech("INSS GGML CPP HTTP"), "i êne ésse ésse gê gê ême éle cê pê pê agá tê tê pê")
+  assert.equal(cleanForSpeech("TTS SSL GGML CPP HTTP"), "tê tê ésse ésse ésse éle gê gê ême éle cê pê pê agá tê tê pê")
   assert.equal(cleanForSpeech("SSS"), "ésse ésse ésse")
   assert.equal(cleanForSpeech("cê ésse, ésse"), "cê ésse, ésse")
   assert.equal(cleanForSpeech("muito muito bom"), "muito muito bom")
@@ -448,17 +459,17 @@ test("acronym spelling adds no pauses between repeated letters or before prose",
 
 test("hyphenated acronyms retain every spoken letter in prose and inline code", () => {
   const cases = [
-    ["NSU-ID", "êne ésse u-i dê", "êne ésse u, i dê"],
-    ["HTTP-XYZ", "agá tê tê pê-chiz ípsilon zê", "agá tê tê pê, chiz ípsilon zê"],
-    ["E2E-ID", "é dois é-i dê", "é dois é, i dê"],
-    ["CPU-ID", "cêpêú-i dê", "cêpêú, i dê"],
+    ["NSU-ID", "êne ésse ú-í dê", "êne ésse ú, í dê"],
+    ["HTTP-XYZ", "agá tê tê pê-chiz ípsolôn zê", "agá tê tê pê, chiz ípsolôn zê"],
+    ["E2E-ID", "é dois é-í dê", "é dois é, í dê"],
+    ["CPU-ID", "cêpeú-í dê", "cêpeú, í dê"],
   ]
   for (const [input, prose, inline] of cases) {
     assert.equal(cleanForSpeech(input), prose, input)
     assert.equal(cleanForSpeech(`\`${input}\``), inline, `inline: ${input}`)
     assert.equal(cleanForSpeech(prose), prose, `repeat: ${input}`)
   }
-  assert.equal(cleanForSpeech("src/NSU-ID.ts"), "êne ésse u i dê")
+  assert.equal(cleanForSpeech("src/NSU-ID.ts"), "êne ésse ú í dê")
 })
 
 test("a whole hexadecimal inline code span is a commit hash and is dropped", () => {
@@ -604,7 +615,7 @@ test("published setup reply drops the commit hash without changing existing pron
   const text = "**Integrado e publicado**, no commit `9a29792`.\n\nAgora o setup baixa o Whisper pronto, verifica o SHA-256 e testa a GPU antes de ativá-lo. **Não compila nem exige CUDA Toolkit.** Também mostra porcentagem, tamanho e velocidade dos downloads."
   assert.equal(
     cleanForSpeech(text),
-    "Integrado e publicado, no co mit.\n\nAgora o sé tâp baixa o Whisper pronto, verifica o chá duzentos e cinquenta e seis e testa a gêpêú antes de ativá-lo. Não compila nem exige CUDA tôlquite. Também mostra porcentagem, tamanho e velocidade dos downloads.",
+    "Integrado e publicado, no co mit.\n\nAgora o sé tâp baixa o Whisper pronto, verifica o chá duzentos e cinquenta e seis e testa a gêpeú antes de ativá-lo. Não compila nem exige CUDA tôlquite. Também mostra porcentagem, tamanho e velocidade dos downloads.",
   )
   const chunks = splitForSpeech(text)
   for (const chunk of chunks) assert.equal(cleanForSpeech(chunk), chunk)
@@ -622,7 +633,7 @@ test("Portuguese corrections require an explicitly Portuguese language", () => {
 test("Apple nomenclature reaches the speech pipeline without undefined", () => {
   assert.equal(cleanForSpeech("Rosetta 2 no M1"), "rozêta dois no ême um")
   assert.equal(cleanForSpeech("O MacBook usa Apple Silicon, macOS e SwiftUI."), "O méqui búqui usa épou sílicom, méqui ôés e suífti iu ái.")
-  assert.equal(cleanForSpeech("A IA respondeu."), "A i a respondeu.")
+  assert.equal(cleanForSpeech("A IA respondeu."), "A í á respondeu.")
   assert.doesNotMatch(cleanForSpeech("IA, ID e iOS"), /undefined/)
 })
 

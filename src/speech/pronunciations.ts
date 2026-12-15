@@ -1,5 +1,5 @@
 import ptBR from "./lang/pt-BR.json"
-import { spellLetters } from "./spelling"
+import { speakCharacter, spellLetters } from "./spelling"
 import type { UnitPack } from "./units"
 
 export interface PronunciationPattern {
@@ -158,6 +158,18 @@ export function renderSpellings(
 export function applySpellingRules(text: string, language = "pt-BR"): string {
   const engine = speechEngine(language)
   return engine ? renderSpellings(text, engine) : text
+}
+
+/**
+ * Inside inline code, a span made only of lone letters reads them by name:
+ * `A, E, I, O, U` becomes `á, é, í, ó, ú`. Spans with real words stay prose.
+ */
+export function spellLoneLetters(text: string, language = "pt-BR"): string {
+  const engine = speechEngine(language)
+  if (!engine) return text
+  const runs = text.match(/[\p{L}]+/gu) ?? []
+  if (!runs.length || /\d/.test(text) || runs.some((run) => run.length > 1)) return text
+  return text.replace(/(?<![\p{L}\p{N}_])([A-Za-z])(?![\p{L}\p{N}_])/gu, (letter) => speakCharacter(letter, engine.pack))
 }
 
 export function applyTerms(text: string, table: SpokenTable): string {

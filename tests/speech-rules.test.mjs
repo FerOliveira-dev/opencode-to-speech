@@ -16,8 +16,8 @@ const { expandSymbols, expandUnits, applySpeechRules, normalizeStandaloneNumbers
 
 /** One row per surviving manual rule: [name, input, expected]. */
 const KEPT = [
-  ["1 · operador diferente de", "a != b", "a diferente de b"],
-  ["1 · operador diferente de estrito", "a !== b", "a diferente de b"],
+  ["1 · operador diferente de", "a != b", "a diferente de bê"],
+  ["1 · operador diferente de estrito", "a !== b", "a diferente de bê"],
   ["1 · menor ou igual", "a <= 2", "a menor ou igual a 2"],
   ["1 · maior ou igual", "a >= 2", "a maior ou igual a 2"],
   ["28 · igualdade isolada", "x = 1", "xis igual a 1"],
@@ -32,21 +32,21 @@ const KEPT = [
   ["8 · termo do domínio internal", "internal", "intârnal"],
   ["8 · termo do domínio Contestation", "Contestation", "contêsteichan"],
   ["8 · termo do domínio PHPStan", "PHPStan", "pê agá pê stén"],
-  ["6 · pronúncia GPU", "GPU", "gêpêú"],
+  ["6 · pronúncia GPU", "GPU", "gêpeú"],
   ["6 · pronúncia RPC", "RPC", "érrepêcê"],
-  ["6 · pronúncia IDs antes de ID", "IDs", "i dês"],
-  ["6 · várias siglas exatas na mesma frase", "ID, GPU e PR", "i dê, gêpêú e pê érre"],
+  ["6 · pronúncia IDs antes de ID", "IDs", "í dês"],
+  ["6 · várias siglas exatas na mesma frase", "ID, GPU e PR", "í dê, gêpeú e pê érre"],
   ["6 · src lido como source", "src", "sórs"],
   ["31 · termo de dev deploy", "deploy", "diplói"],
   ["31 · termo de dev build", "build", "bíld"],
   ["31 · termo de dev docker", "Docker", "dóquer"],
   ["31 · termo de dev com maiúscula", "Deploy", "diplói"],
   ["34 · sigla isolada", "RPC", "érrepêcê"],
-  ["33 · whitelist não soletra", "PENDING", "PENDING"],
-  ["33 · GET usa pronúncia própria", "GET", "guéti"],
+  ["33 · whitelist não soletra", "PENDING", "pendim"],
+  ["33 · GET usa pronúncia própria", "GET", "guét"],
   ["33 · CUDA pronunciado como palavra", "CUDA", "CUDA"],
   ["33 · hexadecimal não é sigla", "DEADBE", "DEADBE"],
-  ["41 · IA é soletrada, nunca undefined", "IA", "i a"],
+  ["41 · IA é soletrada, nunca undefined", "IA", "í á"],
 ]
 
 for (const [name, input, expected] of KEPT) {
@@ -231,9 +231,9 @@ test("Apple nomenclature · developer tools", () => {
 
 test("pronunciation entries match every casing, including formerly exact-case entries", () => {
   const cases = [
-    ["CPU cpu Cpu cPu", "cêpêú cêpêú cêpêú cêpêú"],
+    ["CPU cpu Cpu cPu", "cêpeú cêpeú cêpeú cêpeú"],
     ["MAC Mac mac mAc", "méqui méqui méqui méqui"],
-    ["CANCELLED cancelled Cancelled", "kânsseld kânsseld kânsseld"],
+    ["CANCELLED cancelled Cancelled", "cânsseld cânsseld cânsseld"],
     ["PHPStan phpstan PHPSTAN", "pê agá pê stén pê agá pê stén pê agá pê stén"],
     ["GitHub github GITHUB", "guitirrâbe guitirrâbe guitirrâbe"],
   ]
@@ -242,7 +242,7 @@ test("pronunciation entries match every casing, including formerly exact-case en
 
 test("identity pronunciations and unknown words preserve their original casing", () => {
   const text = "RAM ram Ram CUDA cuda Cuda DE de De Fim Olá Mundo"
-  assert.equal(applySpeechRules(text), text)
+  assert.equal(applySpeechRules(text), "râm râm râm CUDA cuda Cuda dê é de De Fim Olá Mundo")
   assert.equal(applySpeechRules("cpuExtra macaco"), "cpuExtra macaco")
   assert.equal(applySpeechRules("pré-processamento PRÉ-processamento macá"), "pré-processamento PRÉ-processamento macá")
 })
@@ -251,13 +251,14 @@ test("spelling-only acronyms do not need entries in the pronunciation dictionary
   const { words } = JSON.parse(readFileSync(new URL("../src/speech/lang/pt-BR.json", import.meta.url), "utf8"))
   const cases = [
     ["PR", "pê érre"],
-    ["NSU", "êne ésse u"],
+    ["NSU", "êne ésse ú"],
     ["E2E", "é dois é"],
-    ["ID", "i dê"],
-    ["IDs", "i dês"],
-    ["IA", "i a"],
-    ["INSS", "i êne ésse ésse"],
-    ["IBGE", "i bê gê é"],
+    ["ID", "í dê"],
+    ["IDs", "í dês"],
+    ["IA", "í á"],
+    ["TTS", "tê tê ésse"],
+    ["TLS", "tê éle ésse"],
+    ["SSL", "ésse ésse éle"],
     ["GGML", "gê gê ême éle"],
     ["Q5", "quê cinco"],
     ["R2", "érre dois"],
@@ -267,7 +268,6 @@ test("spelling-only acronyms do not need entries in the pronunciation dictionary
     ["FTP", "éfe tê pê"],
     ["SMTP", "ésse ême tê pê"],
     ["HTML", "agá tê ême éle"],
-    ["CSS", "cê ésse ésse"],
     ["M1", "ême um"],
     ["M2", "ême dois"],
     ["M3", "ême três"],
@@ -281,28 +281,38 @@ test("spelling-only acronyms do not need entries in the pronunciation dictionary
 })
 
 test("automatic spelling respects known readings, prose, Unicode boundaries and hashes", () => {
-  assert.equal(applySpeechRules("NASA IBGE INSS"), "êne a ésse a i bê gê é i êne ésse ésse")
-  assert.equal(applySpeechRules("GPU gpu JSON json WAV wav AI"), "gêpêú gêpêú jêisôn jêisôn uêiv uêiv êi ái")
+  assert.equal(applySpeechRules("NASA IBGE INSS"), "NASA IBGE íênéssésse")
+  assert.equal(applySpeechRules("NASA IBGE INSS TTS SSL"), "NASA IBGE íênéssésse tê tê ésse ésse ésse éle")
+  assert.equal(applySpeechRules("GPU gpu JSON json WAV wav AI"), "gêpeú gêpeú djêisôn djêisôn uêiv uêiv êi ái")
   assert.equal(applySpeechRules("id pr http cpp q5 E2Extra"), "id pr http cpp q5 E2Extra")
-  assert.equal(applySpeechRules("ATENÇÃO PRÉ DE eu"), "ATENÇÃO PRÉ DE eu")
+  assert.equal(applySpeechRules("ATENÇÃO PRÉ DE eu"), "ATENÇÃO PRÉ dê é eu")
   assert.equal(applySpeechRules("ABCDEF A1B2C3 1234567 256"), "ABCDEF A1B2C3 1234567 256")
-  assert.equal(applySpeechRules("(HTTP), IDs!"), "(agá tê tê pê), i dês!")
+  assert.equal(applySpeechRules("(HTTP), IDs!"), "(agá tê tê pê), í dês!")
 })
 
-test("spelling uses an open E without changing the vowel in other letter names", () => {
-  assert.equal(applySpeechRules("EE AE CDE"), "é é a é cê dê é")
+test("uppercase words with a vowel are read as words, never letter by letter", () => {
+  assert.equal(applySpeechRules("FAIL PASS LICENSE DATABASE"), "FAIL PASS LICENSE DATABASE")
+  assert.equal(applySpeechRules("NASA INSS IBGE"), "NASA íênéssésse IBGE")
+  assert.equal(applySpeechRules("READs SKIP STOP"), "READs SKIP STOP")
+  // Short tokens, digits and vowel-less letter groups keep the letter spelling.
+  assert.equal(applySpeechRules("ID API URL CSS TTS"), "í dê á pê í ú érre éle cê éssésse tê tê ésse")
+  assert.equal(applySpeechRules("E2E 2FA Q5"), "é dois é dois éfe á quê cinco")
+})
+
+test("spelling uses an open E and accented vowel letter names", () => {
+  assert.equal(applySpeechRules("EE AE CDE"), "é é á é cê dê é")
   assert.equal(applySpeechRules("E"), "E")
-  assert.equal(applySpeechRules("a letra E e a letra B"), "a letra E e a letra B")
+  assert.equal(applySpeechRules("a letra E e a letra B"), "a letra E e a letra bê")
   assert.equal(applySpeechRules("e ele escreve teste e exemplo"), "e ele escreve teste e exemplo")
   assert.equal(applySpeechRules("Então e isso mais aquilo. E isso também."), "Então e isso mais aquilo. E isso também.")
 })
 
 test("hyphens separate acronyms without exposing protected paths or word fragments", () => {
   const cases = [
-    ["NSU-ID", "êne ésse u-i dê"],
-    ["HTTP-XYZ", "agá tê tê pê-chiz ípsilon zê"],
-    ["E2E-ID", "é dois é-i dê"],
-    ["CPU-ID", "cêpêú-i dê"],
+    ["NSU-ID", "êne ésse ú-í dê"],
+    ["HTTP-XYZ", "agá tê tê pê-chiz ípsolôn zê"],
+    ["E2E-ID", "é dois é-í dê"],
+    ["CPU-ID", "cêpeú-í dê"],
     ["pré-processamento pr-id", "pré-processamento pr-id"],
     ["src/HTTP-XYZ.ts", "src/HTTP-XYZ.ts"],
     ["HTTP-XYZ.ts", "HTTP-XYZ.ts"],

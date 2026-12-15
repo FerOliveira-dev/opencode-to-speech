@@ -236,6 +236,8 @@ export function spokenPath(core: string, kind: PathKind = classifyPath(core), re
 export function isPathLike(token: string): boolean {
   const bare = splitToken(token).core
   if (!bare) return false
+  // A lone separator such as `/` is an operator or punctuation, not a path.
+  if (/^[/\\]+$/.test(bare)) return false
   if (NON_PATH.has(bare.toLowerCase())) return false
   if (DATE_LIKE.test(bare) || isMonthYear(bare)) return false
   if (isRateLike(bare) || separateRateIdentifier(token) !== token) return false

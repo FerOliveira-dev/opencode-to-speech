@@ -5,7 +5,7 @@ import { marked, type Token } from "marked"
 import { initSync } from "../tools/tts-normalize/tts_normalize.js"
 import { synthesizePocket } from "./pocket"
 import type { TtsSettings } from "./settings"
-import { applyAbbreviations, applyBeforeNormalization, applyInlinePhrases, applySpeechRules, applySpellingRules, expandSymbols, expandUnits, normalizeStandaloneNumbers, splitCamelWords } from "./speech/index"
+import { applyAbbreviations, applyBeforeNormalization, applyInlinePhrases, applySpeechRules, applySpellingRules, expandSymbols, expandUnits, normalizeStandaloneNumbers, spellLoneLetters, splitCamelWords } from "./speech/index"
 
 /**
  * Text normalization is delegated to tts-normalize (MIT, WebAssembly), the
@@ -45,7 +45,7 @@ function collect(tokens: Token[], out: string[], language: string): void {
         if (typeof token.text === "string" && !/^[0-9a-f]{7,64}$/i.test(token.text)) {
           const numbers: string[] = []
           // Protect full dates, signs and decimal/grouping dots from separator pauses.
-          const prepared = applyInlinePhrases(applySpellingRules(expandUnits(expandSymbols(applyAbbreviations(token.text, language), { language }), { language }), language), language)
+          const prepared = applyInlinePhrases(applySpellingRules(expandUnits(expandSymbols(applyAbbreviations(spellLoneLetters(token.text, language), language), { language }), { language }), language), language)
             .replace(/(?<![\p{L}\p{N}/])(?:\d{1,2}\/\d{1,2}\/\d{4}(?![\p{L}\p{N}/])|[-+]?\d+(?:[.,]\d+)*(?![\p{L}\p{N}]))/gu, (number) => {
               numbers.push(number)
               return `\u0001${numbers.length - 1}\u0001`
