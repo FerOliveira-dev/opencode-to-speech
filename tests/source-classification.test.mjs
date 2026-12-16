@@ -32,7 +32,7 @@ test("full network reply shares prose and inline rules and preserves speech when
 test("isolated delimited identifiers lose delimiters rather than becoming comparisons", () => {
   for (const [input, expected] of [
     ["<interface>", "interface"], ["<resource>", "resource"],
-    ["<user_id>", "user id"], ["<device2>", "dê é vê í cê é dois"],
+    ["<user_id>", "user id"], ["<device2>", "device dois"],
     ["Use <resource>, depois <interface>.", "Use resource, depois interface."],
   ]) both(input, expected)
 })
@@ -148,14 +148,23 @@ test("word and identifier hyphens remain intact rather than becoming inline paus
   assert.equal(stripMarkdown("`speedtest-cli` e `src/eth0.ts`"), "speedtest-cli e src/eth0.ts")
 })
 
-test("unrecognized mixed identifiers spell letters and individual digits before camel splitting", () => {
+test("mixed identifiers without word-shaped letter runs keep spelling letters and individual digits", () => {
   for (const [input, expected] of [
     ["eth0", "é tê agá zero"], ["enp3s0", "é êne pê três ésse zero"],
     ["r2d2", "érre dois dê dois"], ["job42", "jota ó bê quatro dois"],
     ["abc12", "á bê cê um dois"], ["1080p", "um zero oito zero pê"],
     ["2fa", "dois éfe á"], ["x86_64", "chiz oito seis seis quatro"],
-    ["parse2JSON", "pê á érre ésse é dois djêisôn"],
+    ["parse2JSON", "parse dois djêisôn"],
     ["enp3s0.", "é êne pê três ésse zero."],
+  ]) both(input, expected)
+})
+
+test("Portuguese word shapes prevent generic mixed-identifier spelling without a vocabulary", () => {
+  for (const [input, expected] of [
+    ["device2", "device dois"], ["device42", "device quarenta e dois"],
+    ["casa2", "casa dois"], ["porta3", "porta três"],
+    ["ação2", "ação dois"], ["português2", "português dois"],
+    ["--device2", "device dois"], ["<device2>", "device dois"],
   ]) both(input, expected)
 })
 
@@ -202,9 +211,16 @@ test("explicit whole-source pronunciations win over structural matches, not inne
 })
 
 test("shared source classification does not inject Portuguese into other locales or auto", () => {
-  const input = "Use `eth0`, `-br`, `speedtest-cli` e `<interface> | grep Speed`."
-  for (const language of ["auto", "", "en-US", "es", "fr"]) {
+  const input = "Use `eth0`, `-br`, `speedtest-cli`, `device2`, `ação2` e `<interface> | grep Speed`."
+  for (const language of ["auto", "", "en-US", "en", "es", "fr", "de", "it"]) {
     assert.equal(cleanForSpeech(input, language), normalizeForSpeech(stripMarkdown(input, language), language).trim(), language)
+    assert.equal(classifySpeechSource("device2 ação2 eth0", (token) => token, language), "device2 ação2 eth0", language)
     assert.doesNotMatch(cleanForSpeech(input, language), /hífen|barra vertical|menor que|é tê agá zero/)
+  }
+})
+
+test("Portuguese locales use their registered word-shape module", () => {
+  for (const language of ["pt", "pt-BR", "pt-PT", "pt_BR", "PT-br", " pt-BR "]) {
+    assert.equal(cleanForSpeech("device2 ação2", language), "device dois ação dois", language)
   }
 })

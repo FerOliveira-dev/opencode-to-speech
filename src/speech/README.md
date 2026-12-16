@@ -11,11 +11,18 @@ As regras foram separadas por tipo. Cada arquivo cuida de uma coisa só:
 - `paths.ts` — caminhos, rotas, URLs e nomes de arquivo.
 - `source.ts` — classificação compartilhada de delimitadores, tokens iniciados por hífen e identificadores alfanuméricos.
 - `context.ts` — CEP por dígitos e numerais romanos em contextos explícitos, antes de intervalos e siglas.
+- `blocks.ts` — separa o Markdown original em blocos estáveis, tanto para texto completo quanto para fragmentos ao vivo; não normaliza a fala.
 - `markup.ts` — distingue identificadores entre sinais de menor/maior de marcação HTML na extração de Markdown.
 - `text.ts` — snake_case e limpeza de espaços.
 - `index.ts` — junta tudo na ordem correta.
 
 O `tts.ts` coordena a extração de Markdown e o pipeline de fala com os módulos desta pasta.
+
+`word-shape.ts` seleciona o módulo de reconhecimento de palavras conforme o idioma solicitado. Por enquanto, apenas `lang/pt.ts` está implementado: ele aproxima a estrutura silábica portuguesa por regex, sem vocabulário. Futuros idiomas devem registrar seus próprios módulos; enquanto não existirem, conservam a preparação atual, sem receber regras portuguesas. Na classificação genérica de identificadores mistos iniciados por letras, trechos reconhecidos não são soletrados só por estarem acompanhados de dígitos: `device2` mantém “device” e o número segue a normalização comum. Trechos sem estrutura de palavra, como `eth` em `eth0`, mantêm a soletração. Leituras explícitas, unidades, versões, caminhos, siglas e os códigos iniciados por dígitos conservam as regras anteriores. A identificação é estrutural: não comprova que uma sequência exista no idioma.
+
+O módulo português também ajusta gênero e singular/plural dos substantivos de contagem já declarados nas tabelas de taxas, depois da normalização numérica e antes das pronúncias finais. Por exemplo, `1req/h` produz “uma requisição por hora” e `2mensagens/s`, “duas mensagens por segundo”. A regra não tenta inferir o gênero de qualquer palavra da prosa; abreviações sem expansão configurada conservam sua grafia. A preparação de títulos Markdown em português inclui a pontuação final mesmo quando o título é sintetizado em um bloco isolado. `stripMarkdown` continua apenas extraindo o texto, sem acrescentar essa pontuação.
+
+Na leitura do aplicativo, `speakPrepare` normaliza cada bloco original uma única vez e guarda o texto preparado no servidor. A rota de áudio usa `streamPreparedSpeech`, sem reaplicar as pronúncias ao texto já normalizado. Blocos sem letras nem dígitos são sinalizados como vazios e não chegam ao worker. O player mantém uma única sessão de áudio para todos os blocos da resposta, com frames PCM separados por solicitação e síntese sequencial. Os testes de `speech-blocks`, `auto-read` e `block-player` cobrem fragmentação arbitrária, reconciliação do texto final, ordem, pré-geração limitada, pausa e cancelamento.
 
 ## Pronúncia
 

@@ -9,6 +9,8 @@ import { withAbbreviationsProtected, applyBeforeNormalization, applyInlinePhrase
 import { expandContextualNumbers } from "./speech/context"
 import { classifySpeechSource } from "./speech/source"
 import { isAdjacentAngleComparison, isMarkupPlaceholder } from "./speech/markup"
+import { agreePortugueseCounts } from "./speech/lang/pt"
+import { speechEngine } from "./speech/pronunciations"
 
 /**
  * Text normalization is delegated to tts-normalize (MIT, WebAssembly), the
@@ -25,7 +27,7 @@ function wasmPath(): string {
 
 const normalizer = initSync(readFileSync(wasmPath()))
 
-function collect(tokens: Token[], out: string[], language: string): void {
+function collect(tokens: Token[], out: string[], language: string, punctuateHeadings = false): void {
   const context = tokens.map((token) => "text" in token ? token.text : "").join("")
   for (const [index, token] of tokens.entries()) {
     switch (token.type) {
@@ -57,14 +59,22 @@ function collect(tokens: Token[], out: string[], language: string): void {
       }
       case "list":
         for (const item of token.items) {
-          collect(item.tokens, out, language)
+          collect(item.tokens, out, language, punctuateHeadings)
           out.push("\n\n")
         }
         break
+      case "heading": {
+        const parts: string[] = []
+        if ("tokens" in token && token.tokens) collect(token.tokens, parts, language, punctuateHeadings)
+        else if (typeof token.text === "string") parts.push(token.text)
+        let heading = parts.join("").trimEnd()
+        if (punctuateHeadings && /[\p{L}\p{N}]/u.test(heading) && !/[.!?…]$/.test(heading)) heading = heading.replace(/[,;:]+$/, "") + "."
+        out.push(heading, "\n")
+        break
+      }
       case "paragraph":
-      case "heading":
       case "blockquote":
-        if ("tokens" in token && token.tokens) collect(token.tokens, out, language)
+        if ("tokens" in token && token.tokens) collect(token.tokens, out, language, punctuateHeadings)
         else if ("text" in token && typeof token.text === "string") out.push(token.text)
         out.push("\n")
         break
@@ -72,7 +82,7 @@ function collect(tokens: Token[], out: string[], language: string): void {
         out.push("\n")
         break
       default:
-        if ("tokens" in token && token.tokens) collect(token.tokens, out, language)
+        if ("tokens" in token && token.tokens) collect(token.tokens, out, language, punctuateHeadings)
         else if ("text" in token && typeof token.text === "string") out.push(token.text)
     }
   }
@@ -100,10 +110,10 @@ function dropCommitHashes(text: string, context: "prose" | "inline" = "prose"): 
     .replace(/[ \t]+(?=[,;:!?]|\.(?![\p{L}\p{N}]))/gu, "")
 }
 
-function markdownProse(text: string, language = "pt-BR"): string {
+function markdownProse(text: string, language = "pt-BR", punctuateHeadings = false): string {
   const tokens = marked.lexer(text.replace(/\r\n?/g, "\n"), { gfm: true })
   const out: string[] = []
-  collect(tokens, out, language)
+  collect(tokens, out, language, punctuateHeadings)
   const prose = dropCommitHashes(out.join(""))
     // Drop only selected visual markers; keep punctuation, operators and currency.
     .replace(/[→←↔↑↓⇒⇐⇔•▪■□▲▼●○✓✔✗✘]/gu, " ")
@@ -152,7 +162,7 @@ function addLineBreakPauses(text: string): string {
  */
 export function cleanForSpeech(text: string, language = "pt-BR"): string {
   const portuguese = isPortuguese(language)
-  const prose = addLineBreakPauses(markdownProse(text, language))
+  const prose = addLineBreakPauses(markdownProse(text, language, portuguese))
   if (!portuguese) return normalizeForSpeech(splitCamelWords(prose), language).trim()
   // Paths are classified before camelCase splitting: otherwise a camelCase
   // segment would break the token in two and lose its path context.
@@ -168,7 +178,9 @@ export function cleanForSpeech(text: string, language = "pt-BR"): string {
     // A decimal comma follows a digit, not a letter, and stays untouched.
     const expanded = normalizeStandaloneNumbers(applyBeforeNormalization(prepared))
       .replace(/(?<=\p{L}),(?=[\p{L}\p{N}])/gu, ", ")
-    return applySpeechRules(normalizeForSpeech(expanded, language))
+    const normalized = normalizeForSpeech(expanded, language)
+    const agreed = agreePortugueseCounts(normalized, speechEngine(language)!.pack.units)
+    return applySpeechRules(agreed)
   })
 }
 
@@ -233,7 +245,12 @@ export async function synthesize(text: string, tts: TtsSettings, signal?: AbortS
 }
 
 export async function streamSpeech(text: string, tts: TtsSettings, write: (chunk: Buffer) => void, signal?: AbortSignal): Promise<void> {
-  await synthesizePocket([cleanForSpeech(text, tts.libraLanguage ?? "")], signal, {
+  return streamPreparedSpeech(cleanForSpeech(text, tts.libraLanguage ?? ""), tts, write, signal)
+}
+
+/** Server-prepared blocks have already passed through normalization exactly once. */
+export async function streamPreparedSpeech(text: string, tts: TtsSettings, write: (chunk: Buffer) => void, signal?: AbortSignal): Promise<void> {
+  await synthesizePocket([text], signal, {
     engine: "libra", voice: tts.voice, style: tts.libraStyle, lang: tts.libraLanguage, pace: tts.libraPace, seed: tts.libraSeed, temperature: tts.libraTemperature, gap: tts.libraGap,
     onAudio: (pcm) => { const header = Buffer.alloc(4); header.writeUInt32LE(pcm.length); write(Buffer.concat([header, pcm])) },
   })

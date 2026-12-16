@@ -232,6 +232,7 @@ export const Voice = Rpc.define({
         properties: {
           id: { type: "string" },
           url: { type: "string" },
+          empty: { type: "boolean" },
         },
         required: ["id", "url"],
         additionalProperties: false,

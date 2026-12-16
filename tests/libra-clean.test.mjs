@@ -473,7 +473,7 @@ test("rate identifiers retain both the unit and the suffix", () => {
     ["2 m/s_abc", "dois metros por segundo abc"],
     ["2 GB/min_abc", "dois gigabytes por minuto abc"],
     ["2 km/h_foo_bar", "dois quilômetros por hora foo bar"],
-    ["2 req/s_abc", "dois requisições por segundo abc"],
+    ["2 req/s_abc", "duas requisições por segundo abc"],
   ]) {
     assert.equal(cleanForSpeech(input), expected, input)
     assert.equal(cleanForSpeech(`\`${input}\``), expected, `inline: ${input}`)
@@ -520,7 +520,7 @@ test("camelCase identifiers are spoken as words, inline and in plain text", () =
   assert.equal(cleanForSpeech("`getXYZ`"), "guét chiz ípsolôn zê")
   assert.equal(cleanForSpeech("o `getCPU` novo"), "o guét cêpeú novo")
   assert.equal(cleanForSpeech("o getCPU novo"), "o guét cêpeú novo")
-  assert.equal(cleanForSpeech("o `parse2JSON` novo"), "o pê á érre ésse é dois djêisôn novo")
+  assert.equal(cleanForSpeech("o `parse2JSON` novo"), "o parse dois djêisôn novo")
   assert.equal(cleanForSpeech("o `iPhone` novo"), "o aifône novo")
   assert.equal(cleanForSpeech("o `MacBook` novo"), "o méqui búqui novo")
 })
@@ -549,9 +549,10 @@ test("inline pronunciation entries match regardless of letter case", () => {
 })
 
 test("isolated E and conjunctions are not forced to use the letter spelling", () => {
-  for (const input of ["E", "**E**", "## E"]) {
+  for (const input of ["E", "**E**"]) {
     assert.equal(cleanForSpeech(input), normalizeForSpeech("E"), input)
   }
+  assert.equal(cleanForSpeech("## E"), "E.")
   assert.equal(cleanForSpeech("`E`"), "é")
   assert.equal(cleanForSpeech("A letra E ficou fechada."), "A letra E ficou fechada.")
   assert.equal(cleanForSpeech("A letra `E` e a letra B."), "A letra é e a letra bê.")

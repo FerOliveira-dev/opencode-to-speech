@@ -5,7 +5,7 @@ import { appendFileSync } from "node:fs"
 import { Voice } from "./rpc"
 import { loadSettings, saveSettings, lastAssistantText, selectedAssistantText } from "./service"
 import { transcribeAudio, listOpenRouterModels, listLocalModels, GROQ_MODELS } from "./stt"
-import { synthesize, splitForSpeech, streamSpeech, ttsMimeType } from "./tts"
+import { cleanForSpeech, synthesize, splitForSpeech, streamPreparedSpeech, ttsMimeType } from "./tts"
 import { LIBRA_VOICES, normalizeSettings, maskKey, isMaskedKey, type TtsSettings, type VoiceSettings } from "./settings"
 import { retainPocket, releasePocket, stopPocket, warmLibra } from "./pocket"
 import { stopWhisper, transcribeWhisper, warmWhisper } from "./whisper"
@@ -144,7 +144,7 @@ export default Plugin.define({
             entry.abort.abort()
           })
           try {
-            await streamSpeech(
+            await streamPreparedSpeech(
               entry.text,
               entry.settings,
               (chunk) => {
@@ -317,11 +317,13 @@ export default Plugin.define({
           return call.error("provider_error", message, { message })
         }
         const settings = await loadSettings(ctx)
+        const prepared = cleanForSpeech(text, settings.tts.libraLanguage)
+        if (!/[\p{L}\p{N}]/u.test(prepared)) return { id: "", url: "", empty: true }
         const id = randomUUID()
         let finish!: () => void
         const finished = new Promise<void>((resolve) => { finish = resolve })
         const entry: SpeechStream = {
-          text,
+          text: prepared,
           settings: settings.tts,
           abort: new AbortController(),
           started: false,

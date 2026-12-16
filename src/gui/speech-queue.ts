@@ -1,4 +1,4 @@
-export interface QueueEntry { id: string }
+export interface QueueEntry { id: string; cancel?: () => void }
 
 interface QueueOptions<T> {
   run: (entry: T, signal: AbortSignal) => Promise<void>
@@ -47,9 +47,14 @@ export function createSpeechQueue<T extends QueueEntry>(options: QueueOptions<T>
   }
 
   function cancelWhere(matches: (entry: T) => boolean): void {
-    waiting = waiting.filter((entry) => !matches(entry))
+    waiting = waiting.filter((entry) => {
+      if (!matches(entry)) return true
+      entry.cancel?.()
+      return false
+    })
     if (active && matches(active.entry)) {
       active.abort.abort()
+      active.entry.cancel?.()
       options.stop()
     }
     publish()

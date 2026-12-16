@@ -66,23 +66,32 @@ export default Plugin.define({
         return enqueueReading({
           id: `${session.key}|${partID}`, ctx,
           source: { sessionKey: session.key, messageID: text.assistantMessageID, partID },
-          automatic: true, text: text.text,
+          automatic: true, text: text.blocks ?? text.text,
+          cancel: () => { void text.blocks?.return() },
         })
       },
       onError: () => ctx.toast.show({ title: "Não foi possível adicionar esta resposta à fila de leitura.", variant: "error" }),
+      cancel: (session, text) => cancelReadings((entry) => entry.automatic && entry.source.sessionKey === session.key && entry.source.messageID === text.assistantMessageID),
     })
     createEffect(() => {
       // The host removes data listeners when this effect is cleaned up.
       // Register again even when the server is the same but its tabs changed.
       subscribeOpenServers(ctx.sessions.list(), autoRead, onCleanup)
+      autoRead.prune()
+      const open = new Set(ctx.sessions.list().map((session) => session.key))
+      cancelReadings((entry) => entry.automatic && !open.has(entry.source.sessionKey))
     })
     createEffect(() => {
       if (!readSettings().enabled) {
+        autoRead.cancel()
         clearReadings()
         stop()
         return
       }
-      if (!readSettings().tts.autoSpeak) cancelReadings((entry) => entry.automatic)
+      if (!readSettings().tts.autoSpeak) {
+        autoRead.cancel()
+        cancelReadings((entry) => entry.automatic)
+      }
     })
     onCleanup(() => {
       autoRead.dispose()
@@ -183,6 +192,7 @@ export default Plugin.define({
         discardDictation(ctx)
         return
       }
+      autoRead.cancel()
       if (playerActive() || readingQueue().active || readingQueue().waiting.length) {
         event.preventDefault()
         clearReadings()

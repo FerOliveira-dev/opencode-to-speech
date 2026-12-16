@@ -5,13 +5,15 @@ import { play, stop, type ReadingSource } from "./player"
 import { readSettings } from "./settings-store"
 import { errorMessage } from "./error-message"
 import { setPlaybackHold } from "./reading-hold"
+import type { SpeechInput } from "./player"
 
 export interface Reading {
   id: string
   ctx: Context
   source: ReadingSource & { sessionKey: string }
   automatic: boolean
-  text?: string
+  text?: SpeechInput
+  cancel?: () => void
   load?: () => Promise<string>
 }
 

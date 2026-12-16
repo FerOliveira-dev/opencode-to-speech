@@ -37,7 +37,7 @@ test("compact count rates use the same expansion as spaced quantities", () => {
       }
     }
   }
-  both("2req/h", "dois requisições por hora")
+  both("2req/h", "duas requisições por hora")
   both("2tokens/s", "dois tokens por segundo")
   both("2linhas/s", "duas linhas por segundo")
 })
@@ -98,7 +98,7 @@ test("the full story retains configured readings and never sends temporary marke
     assert.ok(speech.includes(spoken), `missing reading for ${source}: ${spoken}`)
   }
   for (const reading of [
-    "mêin, env e venvi", "post scriptum", "dois requisições por hora",
+    "mêin, env e venvi", "post scriptum", "duas requisições por hora",
     "dois tokens por segundo", "duas vezes", "dois córs",
     "cépe zero um três um zero um zero zero", "inciso dois", "século vinte e um",
   ]) assert.ok(speech.includes(reading), reading)

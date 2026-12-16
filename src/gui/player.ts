@@ -6,10 +6,12 @@ import { fromBase64 } from "./recorder"
 import { readSettings } from "./settings-store"
 import { playbackHold } from "./reading-hold"
 import { PcmFrames } from "./pcm-stream"
+import { speechBlocks } from "../speech/blocks"
 
-// Libra schedules PCM from one request while the resident model keeps generating.
+// One player schedules PCM from successive raw text blocks, using a resident model.
 
 export type PlayerPhase = "idle" | "planning" | "speaking" | "paused" | "error"
+export type SpeechInput = string | AsyncIterable<string>
 
 export interface PlayerBar {
   value: number
@@ -46,7 +48,7 @@ export function playerTotal(): number | null {
   return total()
 }
 
-/** Kept for the player view; single-file playback never "pumps" chunks. */
+/** Until input ends, the total duration is deliberately unknown. */
 export function playerPumping(): boolean {
   return false
 }
@@ -73,13 +75,14 @@ let waveContext: AudioContext | null = null
 let generation = 0
 let controller: AbortController | null = null
 let clockRunning = false
-let lastText = ""
+let lastText: SpeechInput = ""
 let lastContext: Context | null = null
 let completePlayback: (() => void) | null = null
 let cancellation: Promise<unknown> = Promise.resolve()
 let pcmContext: AudioContext | null = null
 let pcmGain: GainNode | null = null
 let pcmSources = new Set<AudioBufferSourceNode>()
+let wakePcm: (() => void) | undefined
 
 function settlePlayback(): void {
   const complete = completePlayback
@@ -169,6 +172,7 @@ function trace(ctx: Context, message: string): void {
 function releaseAudio(): void {
   for (const node of pcmSources) { node.onended = null; node.stop() }
   pcmSources.clear()
+  wakePcm = undefined
   if (pcmContext) void pcmContext.close()
   pcmContext = null
   pcmGain?.disconnect()
@@ -233,8 +237,8 @@ export function stop(): void {
   settlePlayback()
 }
 
-export async function play(ctx: Context, text: string, readingSource?: ReadingSource): Promise<void> {
-  const trimmed = text.trim()
+export async function play(ctx: Context, text: SpeechInput, readingSource?: ReadingSource): Promise<void> {
+  const trimmed = typeof text === "string" ? text.trim() : text
   if (!trimmed) return
   if (playerActive() && lastText === trimmed && phase() !== "error") return
   stop()
@@ -244,6 +248,8 @@ export async function play(ctx: Context, text: string, readingSource?: ReadingSo
   lastContext = ctx
   controller = new AbortController()
   if (!acquireLock()) {
+    if (typeof trimmed !== "string") void trimmed[Symbol.asyncIterator]().return?.()
+    reset()
     ctx.toast.show({ title: "Another OpenCode window is already reading aloud", variant: "error" })
     return
   }
@@ -255,10 +261,18 @@ export async function play(ctx: Context, text: string, readingSource?: ReadingSo
   return completion
 }
 
-async function generateAndPlay(ctx: Context, gen: number, trimmed: string, signal: AbortSignal): Promise<void> {
+async function generateAndPlay(ctx: Context, gen: number, trimmed: SpeechInput, signal: AbortSignal): Promise<void> {
+  const iterator = typeof trimmed === "string" ? undefined : trimmed[Symbol.asyncIterator]()
+  const cancelInput = (): void => { void iterator?.return?.() }
+  signal.addEventListener("abort", cancelInput, { once: true })
   try {
     await cancellation
     if (gen !== generation) return
+    if (readSettings().tts.engine === "libra") {
+      await playBlocks(ctx, gen, iterator ? { [Symbol.asyncIterator]: () => iterator } : trimmed, signal)
+      return
+    }
+    if (typeof trimmed !== "string") throw new Error("Leitura incremental indisponível neste mecanismo de voz.")
     // Streaming first: playback starts as soon as the first bytes arrive.
     let streamed = false
     try {
@@ -274,8 +288,7 @@ async function generateAndPlay(ctx: Context, gen: number, trimmed: string, signa
       }
       streamId = prepared.id
       if (readSettings().tts.engine === "libra") {
-        await playPcm(ctx, gen, prepared.url, signal)
-        return
+        throw new Error("O mecanismo de voz mudou durante a leitura. Inicie novamente.")
       }
       trace(ctx, `stream prepared url=${prepared.url}`)
       const audio = new Audio(prepared.url)
@@ -364,11 +377,14 @@ async function generateAndPlay(ctx: Context, gen: number, trimmed: string, signa
     )
   } catch (reason) {
     if (gen !== generation) return
+    cancelInput()
     fail(ctx, reason)
+  } finally {
+    signal.removeEventListener("abort", cancelInput)
   }
 }
 
-async function playPcm(ctx: Context, gen: number, url: string, signal: AbortSignal): Promise<void> {
+async function playBlocks(ctx: Context, gen: number, input: SpeechInput, signal: AbortSignal): Promise<void> {
   const context = new AudioContext({ sampleRate: 24000 })
   pcmContext = context
   const gain = context.createGain()
@@ -376,15 +392,22 @@ async function playPcm(ctx: Context, gen: number, url: string, signal: AbortSign
   gain.connect(context.destination)
   pcmGain = gain
   await context.suspend()
-  const response = await fetch(url, { signal })
-  if (!response.ok || !response.body) throw new Error("Não foi possível abrir o stream Libra.")
-  const reader = response.body.getReader()
-  const frames = new PcmFrames()
+  const iterable: AsyncIterable<string> = typeof input === "string"
+    ? { async *[Symbol.asyncIterator]() { yield* speechBlocks(input, true).blocks } }
+    : input
+  const iterator = iterable[Symbol.asyncIterator]()
   let next = 0
   let started = false
   let ended = false
   let origin = 0
   let holdPending = false
+  let observedHold: Promise<void> | undefined
+  let wake: (() => void) | undefined
+  const changed = (): void => { wake?.(); wake = undefined }
+  wakePcm = changed
+  const wait = (): Promise<void> => new Promise((resolve) => { wake = resolve })
+  const cancelInput = (): void => { changed(); void iterator.return?.() }
+  signal.addEventListener("abort", cancelInput, { once: true })
   const tick = (): void => {
     if (gen !== generation) return
     const hold = playbackHold()
@@ -393,6 +416,7 @@ async function playPcm(ctx: Context, gen: number, url: string, signal: AbortSign
       void context.suspend().then(() => hold).then(async () => {
         holdPending = false
         if (gen === generation && phase() !== "paused") await context.resume()
+        changed()
       }).catch((reason) => { if (gen === generation) fail(ctx, reason) })
     }
     if (started) {
@@ -401,49 +425,97 @@ async function playPcm(ctx: Context, gen: number, url: string, signal: AbortSign
       bars.push({ value: 0.3 + Math.abs(Math.sin(seconds * 7)) * 0.5, start: seconds, end: seconds + 0.05 })
       if (bars.length > 200) bars = bars.slice(-200)
     }
+    changed()
     requestAnimationFrame(tick)
   }
   requestAnimationFrame(tick)
   try {
     for (;;) {
-      const { done, value } = await reader.read()
-      if (gen !== generation) return
+      signal.throwIfAborted()
+      const { done, value: text } = await nextBlock(iterator, signal)
       if (done) break
-      for (const samples of frames.push(value)) {
-        const buffer = context.createBuffer(1, samples.length, 24000)
-        const channel = buffer.getChannelData(0)
-        for (let index = 0; index < samples.length; index++) channel[index] = samples[index] / 32768
-        const node = context.createBufferSource()
-        node.buffer = buffer
-        node.connect(gain)
-        if (!started) { origin = context.currentTime + 0.12; next = origin }
-        next = Math.max(next, context.currentTime + 0.02)
-        pcmSources.add(node)
-        node.onended = () => {
-          pcmSources.delete(node)
-          node.disconnect()
-          if (ended && !pcmSources.size && gen === generation) finish()
-        }
-        node.start(next)
-        next += buffer.duration
-        if (!started) {
-          while (playbackHold() && !signal.aborted) await playbackHold()
+      // Only a small audio reserve is generated ahead. A paused player must
+      // not consume the rest of a long response into Web Audio's buffers.
+      while (gen === generation && !signal.aborted && (phase() === "paused" || playbackHold() || (started && next - context.currentTime > 8))) {
+        const hold = playbackHold()
+        if (hold && hold !== observedHold) { observedHold = hold; void hold.then(changed) }
+        await wait()
+      }
+      signal.throwIfAborted()
+      if (gen !== generation) return
+      const prepared = await withDeadline(
+        (requestSignal) => speakPrepare(ctx, text, requestSignal), 20_000,
+        "A preparação do bloco não respondeu. Tente novamente.", signal,
+      )
+      if (signal.aborted || gen !== generation) { if (prepared.id) void speakCancel(ctx, prepared.id); return }
+      if (prepared.empty) continue
+      streamId = prepared.id
+      const response = await fetch(prepared.url, { signal })
+      if (!response.ok || !response.body) throw new Error("Não foi possível abrir o bloco de áudio Libra.")
+      const reader = response.body.getReader()
+      const frames = new PcmFrames()
+      try {
+        for (;;) {
+          const { done, value } = await reader.read()
           signal.throwIfAborted()
           if (gen !== generation) return
-          await context.resume()
-          started = true
-          setPhase("speaking")
-          trace(ctx, "Libra PCM playback started before generation completed")
+          if (done) break
+          for (const samples of frames.push(value)) {
+            const buffer = context.createBuffer(1, samples.length, 24000)
+            const channel = buffer.getChannelData(0)
+            for (let index = 0; index < samples.length; index++) channel[index] = samples[index] / 32768
+            const node = context.createBufferSource()
+            node.buffer = buffer
+            node.connect(gain)
+            if (!started) { origin = context.currentTime + 0.12; next = origin }
+            next = Math.max(next, context.currentTime + 0.02)
+            pcmSources.add(node)
+            node.onended = () => {
+              pcmSources.delete(node)
+              node.disconnect()
+              changed()
+              if (ended && !pcmSources.size && gen === generation) finish()
+            }
+            node.start(next)
+            next += buffer.duration
+            if (!started) {
+              while (playbackHold() && !signal.aborted) await playbackHold()
+              signal.throwIfAborted()
+              if (gen !== generation) return
+              if (phase() !== "paused") await context.resume()
+              started = true
+              if (phase() !== "paused") setPhase("speaking")
+              trace(ctx, "Libra PCM playback started before generation completed")
+            }
+          }
         }
-      }
+        frames.finish()
+      } finally { reader.releaseLock() }
+      // Wait until the server has detached the previous request from its
+      // resident worker before submitting the next block.
+      await speakCancel(ctx, prepared.id)
+      if (streamId === prepared.id) streamId = null
     }
-    frames.finish()
     ended = true
-    setTotal(next - origin)
+    setTotal(started ? next - origin : 0)
     if (!pcmSources.size && gen === generation) finish()
   } finally {
-    reader.releaseLock()
+    signal.removeEventListener("abort", cancelInput)
+    void iterator.return?.()
   }
+}
+
+/** Abort even when the LLM has not delivered the next block yet. */
+function nextBlock(iterator: AsyncIterator<string>, signal: AbortSignal): Promise<IteratorResult<string>> {
+  return new Promise((resolve, reject) => {
+    const abort = (): void => { signal.removeEventListener("abort", abort); reject(signal.reason) }
+    signal.addEventListener("abort", abort, { once: true })
+    if (signal.aborted) { abort(); return }
+    void iterator.next().then(
+      (value) => { signal.removeEventListener("abort", abort); resolve(value) },
+      (error) => { signal.removeEventListener("abort", abort); reject(error) },
+    )
+  })
 }
 
 function contextRunning(context: AudioContext): boolean {
@@ -566,10 +638,17 @@ function startSystemClock(gen: number): void {
 export function togglePause(): void {
   if (phase() !== "speaking" && playbackHold()) return
   if (pcmContext) {
+    const context = pcmContext
+    const gen = generation
+    const ctx = lastContext
     const paused = phase() === "speaking"
     if (!paused && phase() !== "paused") return
-    const action = paused ? pcmContext.suspend() : pcmContext.resume()
-    void action.then(() => setPhase(paused ? "paused" : "speaking"), (reason) => fail(lastContext!, reason))
+    const action = paused ? context.suspend() : context.resume()
+    void action.then(() => {
+      if (gen !== generation || context !== pcmContext) return
+      setPhase(paused ? "paused" : "speaking")
+      wakePcm?.()
+    }, (reason) => { if (gen === generation && context === pcmContext && ctx) fail(ctx, reason) })
     return
   }
   if (utterance) {
@@ -662,6 +741,7 @@ function finish(): void {
 }
 
 function fail(ctx: Context, reason: unknown): void {
+  generation++
   const message = describeError(reason)
   trace(ctx, `fail: ${message}`)
   controller?.abort()

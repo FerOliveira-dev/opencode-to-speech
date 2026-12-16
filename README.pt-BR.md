@@ -6,6 +6,16 @@ Libra TTS offline com streaming, oito vozes, estilos, normalização de fala em 
 
 **Libra é o único engine de Text-to-Speech. O pacote do plugin não embute pesos; eles são baixados separadamente da release versionada. Não há integrações internas de empresas, credenciais ou configurações pessoais.**
 
+## Leitura por blocos
+
+A leitura automática acompanha o texto enquanto a resposta está sendo gerada. O plugin acumula os fragmentos e libera parágrafos completos ou frases suficientemente longas, sem enviar palavras pela metade ao sintetizador. A leitura manual de uma resposta pronta usa a mesma divisão em blocos.
+
+Cada bloco passa uma única vez pela normalização de fala. O áudio começa a tocar assim que chegam os primeiros frames; o bloco seguinte pode ser sintetizado enquanto o anterior ainda toca. Há apenas uma síntese em andamento, com uma pequena reserva de áudio, em vez de gerar antecipadamente toda uma resposta longa. O player permanece aberto até o texto e o áudio terminarem.
+
+Pausa e ditado suspendem a reprodução e impedem o início de mais blocos; a síntese do bloco já iniciado pode terminar. Escape ou o cancelamento da leitura descarta os blocos pendentes e impede que novos fragmentos da mesma resposta reiniciem a voz. Interromper a geração também cancela a leitura incremental correspondente.
+
+A divisão preserva código inline, links, abreviações, números e estruturas Markdown. O alvo de tamanho é flexível: blocos estruturais indivisíveis podem ser maiores, e conteúdo dependente de definições posteriores pode aguardar o fim do texto. Código cercado, tabelas e outros blocos sem conteúdo falável são ignorados depois da normalização. Se a assinatura dos eventos ao vivo perdeu o início da resposta, o plugin aguarda o texto completo; ele não lê apenas o sufixo recebido. A qualidade sonora e eventuais pausas entre blocos ainda dependem da síntese local.
+
 ## Instalação
 
 ### Instale e prepare tudo

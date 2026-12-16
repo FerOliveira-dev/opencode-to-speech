@@ -14,6 +14,6 @@ test("auto toggle uses the native header slot and remappable shortcut", () => {
 })
 
 test("disabling automatic reading cancels automatic entries only", () => {
-  assert.match(source, /if \(!readSettings\(\)\.tts\.autoSpeak\) cancelReadings\(\(entry\) => entry\.automatic\)/)
+  assert.match(source, /if \(!readSettings\(\)\.tts\.autoSpeak\) \{\s*autoRead\.cancel\(\)\s*cancelReadings\(\(entry\) => entry\.automatic\)/)
   assert.match(source, /tts: \{ \.\.\.next\.tts, autoSpeak \}/)
 })

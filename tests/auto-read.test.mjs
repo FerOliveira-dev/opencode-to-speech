@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createEffect, createRoot, createSignal, onCleanup } from "solid-js/dist/solid.js"
-import { createAutoRead, subscribeAutoRead, subscribeOpenServers } from "../src/gui/auto-read.ts"
+import { build } from "esbuild"
+const bundle = await build({ entryPoints: ["src/gui/auto-read.ts"], bundle: true, platform: "node", format: "esm", write: false })
+const { createAutoRead, subscribeAutoRead, subscribeOpenServers } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`)
 
 const text = (sessionID = "a", messageID = "message", ordinal = 0) => ({ sessionID, assistantMessageID: messageID, ordinal, text: "Mensagem concluída." })
 
@@ -22,7 +24,7 @@ test("text completion queues intermediate text immediately without waiting for e
   const { state, auto } = fixture()
   const handlers = new Map()
   const unsubscribe = subscribeAutoRead({ on: (type, handler) => { handlers.set(type, handler); return () => handlers.delete(type) } }, "server", auto)
-  assert.deepEqual([...handlers.keys()], ["session.text.ended"])
+  assert.deepEqual([...handlers.keys()], ["session.text.started", "session.text.delta", "session.text.ended", "session.execution.interrupted", "session.execution.failed"])
   handlers.get("session.text.ended")({ data: text() })
   assert.equal(state.queued.length, 1)
   unsubscribe()
@@ -41,10 +43,10 @@ test("messages from open background tabs enter the same queue in event order", (
 
 test("the desktop's owner-scoped listener survives opening another tab on the same server", () => {
   const { state, auto } = fixture()
-  const listeners = new Set()
-  const server = { id: "server", data: { on: (_type, handler) => {
-    listeners.add(handler)
-    const remove = () => listeners.delete(handler)
+  const listeners = new Map()
+  const server = { id: "server", data: { on: (type, handler) => {
+    listeners.set(type, handler)
+    const remove = () => listeners.delete(type)
     onCleanup(remove)
     return remove
   } } }
@@ -53,11 +55,11 @@ test("the desktop's owner-scoped listener survives opening another tab on the sa
     createEffect(() => subscribeOpenServers(tabs(), auto, onCleanup))
     return dispose
   })
-  const emit = (data) => listeners.forEach((handler) => handler({ data }))
+  const emit = (data) => listeners.get("session.text.ended")({ data })
   try {
     emit(text("a", "first"))
     setTabs([{ server }, { server }])
-    assert.equal(listeners.size, 1)
+    assert.equal(listeners.size, 5)
     emit(text("b", "second"))
     emit(text("a", "third"))
     assert.deepEqual(state.queued.map(({ text }) => text.assistantMessageID), ["first", "second", "third"])
@@ -129,4 +131,84 @@ test("plugin disposal prevents any additional auto-read", () => {
   auto.dispose()
   auto.textEnded("server", text())
   assert.deepEqual(state.queued, [])
+})
+
+test("live deltas enqueue one feed before completion and flush the remainder only once", async () => {
+  const { state, auto } = fixture()
+  const identity = text()
+  auto.textStarted("server", identity)
+  auto.textDelta("server", { ...identity, delta: "Primeiro parágrafo.\n\nSegundo" })
+  assert.equal(state.queued.length, 1)
+  const feed = state.queued[0].text.blocks
+  assert.equal((await feed.next()).value, "Primeiro parágrafo.\n\n")
+  auto.textEnded("server", { ...identity, text: "Primeiro parágrafo.\n\nSegundo parágrafo." })
+  assert.equal((await feed.next()).value, "Segundo parágrafo.")
+  assert.equal((await feed.next()).done, true)
+  auto.textEnded("server", { ...identity, text: "Primeiro parágrafo.\n\nSegundo parágrafo." })
+  assert.equal(state.queued.length, 1)
+})
+
+test("a subscription that missed text.started waits for the full text instead of reading a suffix", () => {
+  const { state, auto } = fixture()
+  auto.textDelta("server", { ...text(), delta: "Somente o final.\n\nMais" })
+  assert.equal(state.queued.length, 0)
+  auto.textEnded("server", text())
+  assert.equal(state.queued[0].text.text, "Mensagem concluída.")
+})
+
+test("authoritative completion repairs missing deltas in text not yet emitted", async () => {
+  const { state, auto } = fixture()
+  auto.textStarted("server", text())
+  auto.textDelta("server", { ...text(), delta: "Já completo.\n\nUma ponta" })
+  auto.textEnded("server", { ...text(), text: "Já completo.\n\nUma frase que faltou nos deltas." })
+  const blocks = []
+  for await (const block of state.queued[0].text.blocks) blocks.push(block)
+  assert.equal(blocks.join(""), "Já completo.\n\nUma frase que faltou nos deltas.")
+})
+
+test("cancelled live and not-yet-queued responses never restart on later deltas or completion", async () => {
+  for (const prefix of ["Uma ponta", "Uma frase.\n\nOutra ponta"]) {
+    const { state, auto } = fixture()
+    auto.textStarted("server", text())
+    auto.textDelta("server", { ...text(), delta: prefix })
+    const before = state.queued.length
+    auto.cancel()
+    auto.textDelta("server", { ...text(), delta: " extra.\n\nOutra" })
+    auto.textEnded("server", { ...text(), text: `${prefix} extra.\n\nOutra` })
+    assert.equal(state.queued.length, before)
+    if (before) assert.equal((await state.queued[0].text.blocks.next()).done, true)
+  }
+})
+
+test("an individual queued feed cancellation suppresses the rest of that response", async () => {
+  const { state, auto } = fixture()
+  auto.textStarted("server", text())
+  auto.textDelta("server", { ...text(), delta: "Uma frase.\n\nOutra" })
+  await state.queued[0].text.blocks.return()
+  auto.textDelta("server", { ...text(), delta: " frase.\n\nMais" })
+  auto.textEnded("server", { ...text(), text: "Uma frase.\n\nOutra frase.\n\nMais" })
+  assert.equal(state.queued.length, 1)
+})
+
+test("interrupted generations and closed sessions discard their feeds", async () => {
+  for (const action of ["interrupt", "close"]) {
+    const { state, auto } = fixture()
+    auto.textStarted("server", text())
+    auto.textDelta("server", { ...text(), delta: "Uma frase.\n\nOutra" })
+    if (action === "interrupt") auto.sessionStopped("server", "a")
+    else { state.sessions = []; auto.prune() }
+    assert.equal((await state.queued[0].text.blocks.next()).done, true)
+    auto.textEnded("server", text())
+    assert.equal(state.queued.length, 1)
+  }
+})
+
+test("a revision to a prefix already emitted fails the feed without replaying the response", async () => {
+  const { state, auto } = fixture()
+  auto.textStarted("server", text())
+  auto.textDelta("server", { ...text(), delta: "Uma frase.\n\nOutra" })
+  auto.textEnded("server", { ...text(), text: "Uma revisão da primeira frase." })
+  await assert.rejects(state.queued[0].text.blocks.next(), /alterado/)
+  assert.equal(state.errors.length, 1)
+  assert.equal(state.queued.length, 1)
 })

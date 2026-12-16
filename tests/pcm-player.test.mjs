@@ -3,6 +3,9 @@ import { test } from "node:test"
 import { readFile } from "node:fs/promises"
 import ts from "typescript"
 import { PcmFrames } from "../src/gui/pcm-stream.ts"
+import { build } from "esbuild"
+const bundle = await build({ entryPoints: ["src/speech/blocks.ts"], bundle: true, platform: "node", format: "esm", write: false })
+const { speechBlocks } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`)
 
 test("PCM player starts before EOF, pauses, holds FIFO until audio ends and cancels sources", async () => {
   const original = { window: globalThis.window, AudioContext: globalThis.AudioContext, fetch: globalThis.fetch, requestAnimationFrame: globalThis.requestAnimationFrame }
@@ -31,7 +34,7 @@ test("PCM player starts before EOF, pauses, holds FIFO until audio ends and canc
   bytes.writeUInt32LE(4)
   bytes.writeInt16LE(123, 4)
   let reads = 0
-  globalThis.__pcmTest = { PcmFrames }
+  globalThis.__pcmTest = { PcmFrames, speechBlocks }
   globalThis.window = { setInterval: () => 1, clearInterval() {} }
   globalThis.requestAnimationFrame = () => 1
   globalThis.AudioContext = AudioContext
@@ -48,7 +51,7 @@ test("PCM player starts before EOF, pauses, holds FIFO until audio ends and canc
     const source = await readFile(new URL("../src/gui/player.ts", import.meta.url), "utf8")
     const stripped = source.replace(/^import[^\r\n]*[\r\n]+/gm, "")
     const helpers = `
-      const { PcmFrames } = globalThis.__pcmTest;
+      const { PcmFrames, speechBlocks } = globalThis.__pcmTest;
       const createEffect = (effect) => effect();
       const createSignal = (initial) => { let value = initial; return [() => value, (next) => value = next] };
       const readSettings = () => ({tts:{engine:"libra",volume:50}});
