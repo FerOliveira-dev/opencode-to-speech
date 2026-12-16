@@ -129,6 +129,7 @@ export function expandUnits(text: string, options: SpeechRuleOptions = {}): stri
   })
 
   const rateToken = new RegExp(String.raw`^([^/\\\s]+)\/(${alternatives(Object.keys(units.rateTimes))})$`, "iu")
+  const compactRateLeft = new RegExp(String.raw`^(${quantity})(${alternatives([...Object.keys(units.rateLeft), ...units.rateCountable])})$`, "iu")
   const rateCountable = new Set(units.rateCountable.map((word) => word.toLowerCase()))
   const knownRate = (left: string, time: string): boolean =>
     /\d/.test(left) ||
@@ -146,12 +147,18 @@ export function expandUnits(text: string, options: SpeechRuleOptions = {}): stri
     if (!match) return token
     const [, left, time] = match
     if (!knownRate(left, time)) return token
-    const spokenLeft = units.storage[left]?.[1] ?? units.rateLeft[left.toLowerCase()] ?? left
+    const compact = compactRateLeft.exec(left)
+    const noun = compact?.[2] ?? left
+    const spokenNoun = units.storage[noun]?.[1] ?? units.rateLeft[noun.toLowerCase()] ?? noun
+    const spokenLeft = compact ? `${normalizedQuantity(compact[1])} ${spokenNoun}` : spokenNoun
     return `${lead}${spokenLeft} ${units.per} ${units.rateTimes[time.toLowerCase()]}${trail}`
   }
   out = out.replace(/\S+/g, (token) => splitRateList(token).map(expandRate).join(""))
 
-  if (options.multiplier) out = out.replace(/(?<![\w.,])(\d+(?:,\d+)?)\s*[x×](?!\w)/g, `$1 ${units.multiplier}`)
+  if (options.multiplier !== false) {
+    const multiplierPattern = new RegExp(String.raw`${quantityStart}(${quantity})\s*[x×](?![\p{L}\p{N}_]|\.[\p{L}\p{N}])`, "gu")
+    out = out.replace(multiplierPattern, (_, number: string) => `${normalizedQuantity(number)} ${units.multiplier}`)
+  }
 
   return out
 }

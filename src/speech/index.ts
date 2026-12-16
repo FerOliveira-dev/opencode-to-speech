@@ -7,6 +7,7 @@ import type { SpeechRuleOptions } from "./types"
 
 export { splitCamelWords } from "./pronunciations"
 export { applyAbbreviations } from "./pronunciations"
+export { withAbbreviationsProtected } from "./pronunciations"
 export { applyInlinePhrases } from "./pronunciations"
 export { applySpellingRules, spellLoneLetters } from "./pronunciations"
 export { normalizeStandaloneNumbers } from "./numbers"
@@ -19,7 +20,7 @@ export function expandSymbols(text: string, options: SpeechRuleOptions = {}): st
   return expandPaths(text, engine ? (segment, transform) => renderSpellings(segment, engine, transform) : undefined)
 }
 
-/** Read slash/hyphen operators before ranges and inline separators consume them. */
+/** Read slash/hyphen operators before numeric ranges consume them. */
 export function expandOperatorSeparators(text: string, options: SpeechRuleOptions = {}): string {
   const engine = speechEngine(options.language)
   if (!engine) return text
@@ -46,7 +47,7 @@ export function applySpeechRules(text: string, options: SpeechRuleOptions = {}):
   const engine = speechEngine(options.language)
   if (!engine) return text
   return withSymbolsProtected(text, (input) => {
-    let out = applyOperators(input, engine.pack.operators)
+    let out = applyOperators(input, engine.pack.operators, engine.pack.symbols)
     out = expandSnakeCase(out)
     out = applyTerms(out, engine.after)
     out = applyAcronyms(out, engine, options)

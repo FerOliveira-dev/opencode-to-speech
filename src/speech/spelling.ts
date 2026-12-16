@@ -5,7 +5,7 @@ export function speakCharacter(character: string, pack: PronunciationPack): stri
   return pack.digits[character] ?? pack.letters[character.toUpperCase()] ?? character
 }
 
-/** Single spelling routine for acronyms. */
+/** Shared spelling routine for acronyms and literal identifiers. */
 export function spellLetters(text: string, pack: PronunciationPack): string {
   return [...text].map((character) => speakCharacter(character, pack)).join(" ")
 }

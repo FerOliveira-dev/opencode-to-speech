@@ -1,5 +1,6 @@
 import ptBR from "./lang/pt-BR.json"
 import { speakCharacter, spellLetters } from "./spelling"
+import { withSymbolsProtected } from "./text"
 import type { UnitPack } from "./units"
 
 export interface PronunciationPattern {
@@ -22,6 +23,8 @@ export interface PronunciationPack {
   units: UnitPack
   /** Spoken operators, recognized separately from word and phrase boundaries. */
   operators: Record<string, string>
+  /** Literal punctuation names, separate from arithmetic operator readings. */
+  symbols: Record<string, string>
   /** One pronunciation per word or phrase, matched as whole words. */
   words: Record<string, string>
   /** Contextual patterns that need more than a plain word match. */
@@ -33,6 +36,8 @@ interface SpokenTerm {
   spoken: string
   /** Identity readings (`GET` -> `get`) preserve the original text. */
   preserveCase?: boolean
+  /** Contextual patterns may cover only part of a structural token. */
+  protectPartial?: boolean
   spelling?: string
 }
 
@@ -48,6 +53,7 @@ export interface SpeechEngine {
   abbreviations: SpokenTable
   inlinePhrases: SpokenTable
   spellings: SpokenTable
+  sourceTerms: SpokenTable
   spokenLower: Set<string>
 }
 
@@ -118,6 +124,7 @@ export function buildSpeechEngine(pack: PronunciationPack): SpeechEngine {
   const abbreviationKeys = words.filter((key) => /[.º°]$/.test(key)).sort(byLength)
   const patterns = pack.patterns.map((pattern) => ({
     ...pattern,
+    protectPartial: true,
     spoken: pattern.spelling ? ` ${spellLetters(pattern.spelling, pack)}` : pattern.spoken ?? "",
   }))
   return {
@@ -126,12 +133,34 @@ export function buildSpeechEngine(pack: PronunciationPack): SpeechEngine {
     after: compileTerms([...patterns.filter((item) => item.phase === "after"), ...terms], "giu"),
     abbreviations: compileTerms(abbreviationKeys.map((key) => spokenWord(key, pack.words[key])), "giu"),
     spellings: compileTerms(patterns.filter((item) => item.spelling), "giu"),
+    sourceTerms: compileTerms([...patterns, ...terms], "giu"),
     inlinePhrases: compileTerms([...patterns.filter((item) => item.inline && !item.spelling), ...words.filter((key) => key.includes(" ")).map((key) => {
       const term = spokenWord(key, pack.words[key])
       return { ...term, source: term.source.replace(/ +/g, "[\\s_]+") }
     })], "giu"),
     spokenLower: new Set(words.map((key) => key.toLowerCase())),
   }
+}
+
+/** Contextual patterns and whole readings win; inner word entries are not structures. */
+export function rewriteUncuratedSource(text: string, engine: SpeechEngine, pattern: RegExp, rewrite: (match: RegExpExecArray) => string): string {
+  const known = [...text.matchAll(engine.sourceTerms.pattern)].map((match) => ({
+    start: match.index,
+    end: match.index + match[0].length,
+    partial: [...engine.sourceTerms.terms].some(([name, term]) => match.groups?.[name] !== undefined && term.protectPartial),
+  }))
+  let out = ""
+  let cursor = 0
+  for (const match of text.matchAll(pattern)) {
+    out += text.slice(cursor, match.index)
+    const end = match.index + match[0].length
+    const protectedSource = known.some((range) => range.partial
+      ? range.start < end && range.end > match.index
+      : range.start <= match.index && range.end >= end)
+    out += protectedSource ? match[0] : rewrite(match)
+    cursor = end
+  }
+  return out + text.slice(cursor)
 }
 
 /**
@@ -169,22 +198,48 @@ export function applySpellingRules(text: string, language = "pt-BR"): string {
 export function spellLoneLetters(text: string, language = "pt-BR"): string {
   const engine = speechEngine(language)
   if (!engine) return text
-  const runs = text.match(/[\p{L}]+/gu) ?? []
-  if (!runs.length || /\d/.test(text) || runs.some((run) => run.length > 1)) return text
+  // Operators and identifier punctuation do not make a list of letter names.
+  if (!/^[A-Za-z](?:[\s,;]+[A-Za-z])*[.,;!?]?$/.test(text.trim())) return text
   return text.replace(/(?<![\p{L}\p{N}_])([A-Za-z])(?![\p{L}\p{N}_])/gu, (letter) => speakCharacter(letter, engine.pack))
 }
 
-export function applyTerms(text: string, table: SpokenTable): string {
+export function applyTerms(text: string, table: SpokenTable, render: (spoken: string) => string = (spoken) => spoken): string {
   return text.replace(table.pattern, (match: string, ...rest: unknown[]) => {
     const groups = rest[rest.length - 1] as Record<string, string | undefined>
     for (const [name, term] of table.terms) {
       if (groups[name] === undefined) continue
       const spoken = term.spoken ?? match
       if (term.preserveCase) return match
-      return spoken
+      const offset = rest[rest.length - 3] as number
+      // Partial contextual matches, such as cores in 2cores, must not leave
+      // their spoken replacement glued to a quantity that WASM cannot read.
+      const separator = /\d/.test(text[offset - 1] ?? "") && /^\p{L}/u.test(spoken) ? " " : ""
+      return separator + render(spoken)
     }
     return match
   })
+}
+
+/** Early abbreviation readings are final, not new source for later tables. */
+export function withAbbreviationsProtected(text: string, language: string, run: (source: string) => string): string {
+  const engine = speechEngine(language)
+  if (!engine) return run(text)
+  const saved = new Map<string, string>()
+  let marker = "\uE000"
+  while (text.includes(marker)) marker += "\uE000"
+  const masked = withAbbreviationReadings(text, engine, (spoken) => {
+    // Private-use characters contain neither letters nor numbers: all later
+    // classifiers and the native normalizer leave them intact.
+    const key = marker + String(saved.size).replace(/\d/g, (digit) => String.fromCharCode(0xE010 + Number(digit))) + "\uE001"
+    saved.set(key, spoken)
+    return key
+  })
+  return run(masked).replace(new RegExp(`${marker}[\\uE010-\\uE019]+\\uE001`, "g"), (key) => saved.get(key) ?? key)
+}
+
+function withAbbreviationReadings(text: string, engine: SpeechEngine, render: (spoken: string) => string): string {
+  // Keep file extensions and URL punctuation out of the abbreviation table.
+  return withSymbolsProtected(text, (source) => applyTerms(source, engine.abbreviations, render))
 }
 
 /** Expand only the abbreviation entries, before separators become pauses. */

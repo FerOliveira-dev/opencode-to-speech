@@ -7,7 +7,7 @@ const bundled = await build({ entryPoints: ["src/speech/operators.ts"], bundle: 
 const { applyOperators } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString("base64")}`
 )
-const { words, operators } = JSON.parse(readFileSync(new URL("../src/speech/lang/pt-BR.json", import.meta.url), "utf8"))
+const { words, operators, symbols } = JSON.parse(readFileSync(new URL("../src/speech/lang/pt-BR.json", import.meta.url), "utf8"))
 
 test("operators have their own category and are not duplicated in words", () => {
   assert.ok(Object.keys(operators).length > 0)
@@ -55,4 +55,19 @@ test("arithmetic and logical operators use the category without rewriting word f
   for (const text of ["C++", "CMake++", "pré-processamento", "foo-bar", "src/a-b.ts", "https://example.com/a", "a/b", "-2", "+2", "a_+_b", "++", "--", "**"]) {
     assert.equal(applyOperators(text, operators), text, text)
   }
+})
+
+test("single bars have configurable literal readings without splitting compound operators", () => {
+  assert.equal(operators["|"], undefined)
+  assert.equal(symbols["|"], "barra vertical")
+  assert.equal(applyOperators("a|b", operators, symbols), "a barra vertical b")
+  assert.equal(applyOperators("a|b", {}, { "|": "pipe" }), "a pipe b")
+  assert.equal(applyOperators("a|b", {}), "a|b")
+  assert.equal(applyOperators("a|b", { "|": "operador indevido" }), "a|b")
+  for (const token of ["a||b", "a|||b", "a|&b"]) {
+    assert.equal(applyOperators(token, {}, { "|": "pipe" }), token, token)
+  }
+  assert.equal(applyOperators("a || b", operators, symbols), "a  ou  b")
+  assert.equal(applyOperators("5 - 2", operators, symbols), "5  menos  2")
+  assert.equal(applyOperators("a || b", {}, { "||": "não é operador" }), "a || b")
 })

@@ -5,7 +5,10 @@ import { marked, type Token } from "marked"
 import { initSync } from "../tools/tts-normalize/tts_normalize.js"
 import { synthesizePocket } from "./pocket"
 import type { TtsSettings } from "./settings"
-import { applyAbbreviations, applyBeforeNormalization, applyInlinePhrases, applySpeechRules, applySpellingRules, expandOperatorSeparators, expandSymbols, expandUnits, normalizeStandaloneNumbers, spellLoneLetters, splitCamelWords } from "./speech/index"
+import { withAbbreviationsProtected, applyBeforeNormalization, applyInlinePhrases, applySpeechRules, applySpellingRules, expandOperatorSeparators, expandSymbols, expandUnits, normalizeStandaloneNumbers, spellLoneLetters, splitCamelWords } from "./speech/index"
+import { expandContextualNumbers } from "./speech/context"
+import { classifySpeechSource } from "./speech/source"
+import { isAdjacentAngleComparison, isMarkupPlaceholder } from "./speech/markup"
 
 /**
  * Text normalization is delegated to tts-normalize (MIT, WebAssembly), the
@@ -23,7 +26,8 @@ function wasmPath(): string {
 const normalizer = initSync(readFileSync(wasmPath()))
 
 function collect(tokens: Token[], out: string[], language: string): void {
-  for (const token of tokens) {
+  const context = tokens.map((token) => "text" in token ? token.text : "").join("")
+  for (const [index, token] of tokens.entries()) {
     switch (token.type) {
       case "space":
         out.push("\n\n")
@@ -32,31 +36,22 @@ function collect(tokens: Token[], out: string[], language: string): void {
       case "table":
       case "code":
       case "hr":
-      case "html":
       case "def":
       case "image":
         break
-      // Inline code is read like the same text in plain prose: operators, units,
-      // then file names and paths (known extensions are omitted), then every
-      // remaining separator (slash, dash, underscore, dot) becomes a pause. A
-      // whole hexadecimal span is a commit hash: dropped. Full dates and
-      // contextual pronunciations such as SHA-256 and .cpp keep their readings.
+      case "html": {
+        const previous = tokens[index - 1]
+        const next = tokens[index + 1]
+        const before = previous && "text" in previous ? previous.text : ""
+        const after = next && "text" in next ? next.text : ""
+        if (isMarkupPlaceholder(token.text, before, after, context) || isAdjacentAngleComparison(token.text, before, after, context)) out.push(token.text)
+        break
+      }
+      // Keep source intact for the shared classifier. Only a whole inline hash
+      // and an explicitly written sequence of lone letters need inline context.
       case "codespan": {
         if (typeof token.text === "string" && dropCommitHashes(token.text, "inline")) {
-          const numbers: string[] = []
-          // Protect full dates, signs and decimal/grouping dots from separator pauses.
-          const prepared = applyInlinePhrases(applySpellingRules(expandUnits(expandSymbols(expandOperatorSeparators(applyAbbreviations(spellLoneLetters(token.text, language), language), { language }), { language }), { language }), language), language)
-            .replace(/(?<![\p{L}\p{N}/])(?:\d{1,2}\/\d{1,2}\/\d{4}(?![\p{L}\p{N}/])|[-+]?\d+(?:[.,]\d+)*(?![\p{L}\p{N}]))/gu, (number) => {
-              numbers.push(number)
-              return `\u0001${numbers.length - 1}\u0001`
-            })
-          const words = prepared
-            .split(/[/_.\-]+/)
-            .map((word) => splitCamelWords(word, language).trim())
-            .filter(Boolean)
-            .join(", ")
-            .replace(/\u0001(\d+)\u0001/g, (_, index: string) => numbers[Number(index)])
-          if (words) out.push(words)
+          out.push(spellLoneLetters(token.text, language))
         }
         break
       }
@@ -147,7 +142,7 @@ function addLineBreakPauses(text: string): string {
     return `${stop}${lineBreaks > 1 ? "\n\n" : "\n"}`
   })
   // A comma, semicolon or colon right before the inserted stop would read as two pauses.
-  return withStops.replace(/([,;:]+)[ \t]*(?=\.)/g, "")
+  return withStops.replace(/([,;:]+)[ \t]*(?=\.\n)/g, "")
 }
 
 /**
@@ -164,12 +159,17 @@ export function cleanForSpeech(text: string, language = "pt-BR"): string {
   // Units must expand before camelCase splitting and acronym spelling:
   // kB is kilobytes (not k + B), and GB is gigabytes (not G + B).
   // Spaced arithmetic must win over numeric ranges (`5 - 2`) and separators.
-  const prepared = splitCamelWords(applySpellingRules(expandUnits(expandSymbols(expandOperatorSeparators(prose))), language))
-  // Separate comma-delimited items so the next number reaches normalization.
-  // A decimal comma follows a digit, not a letter, and stays untouched.
-  const expanded = normalizeStandaloneNumbers(applyBeforeNormalization(prepared))
-    .replace(/(?<=\p{L}),(?=[\p{L}\p{N}])/gu, ", ")
-  return applySpeechRules(normalizeForSpeech(expanded, language))
+  const contextual = expandContextualNumbers(prose, language)
+  return withAbbreviationsProtected(contextual, language, (abbreviated) => {
+    const arithmetic = expandOperatorSeparators(abbreviated)
+    const classified = classifySpeechSource(arithmetic, (token) => normalizeForSpeech(expandUnits(token), language), language)
+    const prepared = splitCamelWords(applyInlinePhrases(applySpellingRules(expandUnits(expandSymbols(classified)), language), language))
+    // Separate comma-delimited items so the next number reaches normalization.
+    // A decimal comma follows a digit, not a letter, and stays untouched.
+    const expanded = normalizeStandaloneNumbers(applyBeforeNormalization(prepared))
+      .replace(/(?<=\p{L}),(?=[\p{L}\p{N}])/gu, ", ")
+    return applySpeechRules(normalizeForSpeech(expanded, language))
+  })
 }
 
 function splitLongSentence(sentence: string, maxChars: number): string[] {

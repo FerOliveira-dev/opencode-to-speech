@@ -1,5 +1,5 @@
 export interface SpeechRuleOptions {
-  /** `2x` -> "duas vezes". Off by default while under review. */
+  /** `2x` -> "duas vezes". Enabled by default; false preserves the source. */
   multiplier?: boolean
   /** `404xx` -> "quatro zero quatro xis xis". Off by default while under review. */
   httpStatus?: boolean

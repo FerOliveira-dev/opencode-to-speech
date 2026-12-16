@@ -99,7 +99,7 @@ test("normalization preserves original uppercase without forcing acronym spellin
   assert.equal(normalizeForSpeech("DE 15/12/2026"), "DE quinze de dezembro de dois mil e vinte e seis")
   // Case preservation is not a new pronunciation or spelling rule.
   assert.equal(cleanForSpeech("CPU e GMUD"), "cêpeú e gêmúdi")
-  assert.equal(cleanForSpeech("pt e `pt`"), "pt e pt")
+  assert.equal(cleanForSpeech("fr e `fr`"), "fr e fr")
 })
 
 test("clock formats reach speech with explicit units in prose and inline code", () => {
@@ -294,9 +294,10 @@ test("file locations speak the name, then the line and column", () => {
   assert.equal(cleanForSpeech("`src/tts.ts:42:7`"), "tts, quarenta e dois, sete")
 })
 
-test("inline code is read as words, preserving case, with separators as pauses", () => {
+test("inline code shares source classification instead of turning separators into pauses", () => {
   assert.equal(cleanForSpeech("`~/.env`"), "env")
-  assert.equal(cleanForSpeech("o `a-b_c.d` final"), "o á, bê, cê, dê final")
+  assert.equal(cleanForSpeech("o `a-b_c.d` final"), "o a-bê cê.dê final")
+  assert.equal(cleanForSpeech("o `a-b_c.d` final"), cleanForSpeech("o a-b_c.d final"))
   assert.equal(cleanForSpeech("`abc12 extra`"), cleanForSpeech("abc12 extra"))
   assert.equal(stripMarkdown("`Olá Mundo XYZ`"), "Olá Mundo XYZ")
   assert.equal(cleanForSpeech("`Olá Mundo`"), "Olá Mundo")
@@ -462,8 +463,8 @@ test("curated inline phrases survive underscore separators in any case", () => {
     assert.equal(cleanForSpeech(`\`${input}\``), expected, `inline: ${input}`)
     assert.equal(cleanForSpeech(`O \`${input}\` funciona.`), `O ${expected} funciona.`)
   }
-  assert.equal(cleanForSpeech("`NSU_ID`"), "êne ésse ú, í dê")
-  assert.equal(cleanForSpeech("`APPLE_SILICON`", "auto"), "APPLE, SILICON")
+  assert.equal(cleanForSpeech("`NSU_ID`"), "êne ésse ú í dê")
+  assert.equal(cleanForSpeech("`APPLE_SILICON`", "auto"), "APPLE_SILICON")
 })
 
 test("rate identifiers retain both the unit and the suffix", () => {
@@ -519,7 +520,7 @@ test("camelCase identifiers are spoken as words, inline and in plain text", () =
   assert.equal(cleanForSpeech("`getXYZ`"), "guét chiz ípsolôn zê")
   assert.equal(cleanForSpeech("o `getCPU` novo"), "o guét cêpeú novo")
   assert.equal(cleanForSpeech("o getCPU novo"), "o guét cêpeú novo")
-  assert.equal(cleanForSpeech("o `parse2JSON` novo"), "o parse2 djêisôn novo")
+  assert.equal(cleanForSpeech("o `parse2JSON` novo"), "o pê á érre ésse é dois djêisôn novo")
   assert.equal(cleanForSpeech("o `iPhone` novo"), "o aifône novo")
   assert.equal(cleanForSpeech("o `MacBook` novo"), "o méqui búqui novo")
 })
@@ -544,7 +545,7 @@ test("inline pronunciation entries match regardless of letter case", () => {
   assert.equal(cleanForSpeech("a `ong` local"), "a ôngui local")
   assert.equal(cleanForSpeech("o `E2E` passou"), "o é dois é passou")
   assert.equal(cleanForSpeech("o `wav` toca"), "o uêiv toca")
-  assert.equal(cleanForSpeech("o `CPU-ID` final"), "o cêpeú, í dê final")
+  assert.equal(cleanForSpeech("o `CPU-ID` final"), "o cêpeú-í dê final")
 })
 
 test("isolated E and conjunctions are not forced to use the letter spelling", () => {
@@ -575,29 +576,30 @@ test("the existing spelling module handles removed dictionary entries before nor
     assert.equal(cleanForSpeech(input), expected, input)
     assert.equal(cleanForSpeech(`\`${input}\``), expected, `inline: ${input}`)
   }
-  assert.equal(cleanForSpeech("id pr http cpp q5"), "id pr http cpp q5")
+  assert.equal(cleanForSpeech("id pr http cpp q5"), "id pr http cpp quê cinco")
 })
 
 test("uppercase words in prose are read as words instead of spelled letters", () => {
   assert.equal(cleanForSpeech("Isso deu FAIL no teste."), "Isso deu FAIL no teste.")
   assert.equal(cleanForSpeech("Isso deu `FAIL` no teste."), "Isso deu FAIL no teste.")
   assert.equal(cleanForSpeech("O STATUS é OK."), "O STATUS é ó quêi.")
-  assert.equal(cleanForSpeech("`PS-READ-ONLY-DADOS`"), "pê ésse, READ, ONLY, DADOS")
+  assert.equal(cleanForSpeech("`PS-READ-ONLY-DADOS`"), "pê ésse-READ-ONLY-DADOS")
   // Short tokens, digits and vowel-less letter groups keep the letter spelling.
   assert.equal(cleanForSpeech("O CSS e o TTS."), "O cê ésse ésse e o tê tê ésse.")
 })
 
 test("lowercase tokens are not automatically spelled, uppercase acronyms and curated readings still apply", () => {
-  assert.equal(cleanForSpeech("pt e pt-BR"), "pt e pt-bê érre")
-  assert.equal(cleanForSpeech("`pt` e `pt-BR`"), "pt e pt, bê érre")
-  for (const text of ["pt, br, fr", "xml, sql e html", "vc, tb e pq"]) {
+  // PT and BR are explicit user dictionary entries, not automatic spelling.
+  assert.equal(cleanForSpeech("pt e pt-BR"), "pê tê e pê tê-bê érre")
+  assert.equal(cleanForSpeech("`pt` e `pt-BR`"), "pê tê e pê tê-bê érre")
+  for (const text of ["fr, html, cpp", "xml, sql e html", "vc, tb e pq"]) {
     assert.equal(cleanForSpeech(text), text)
     assert.equal(cleanForSpeech(`\`${text}\``), text)
   }
   assert.equal(cleanForSpeech("PT, BR, FR"), "pê tê, bê érre, éfe érre")
   assert.equal(cleanForSpeech("cpu, gpu e json"), "cêpeú, gêpeú e djêisôn")
   // Ordinary words and technical identifiers also remain outside automatic spelling.
-  for (const word of ["en", "es", "it", "de", "no", "em", "as", "os", "id", "api", "try", "myth", "parse2", "10h30", "2fa", "1080p", "kkk", "rsrs"]) {
+  for (const word of ["en", "es", "it", "de", "no", "em", "as", "os", "id", "api", "try", "myth", "10h30", "kkk", "rsrs"]) {
     assert.equal(cleanForSpeech(word), normalizeForSpeech(word), word)
   }
   assert.equal(cleanForSpeech("Sr. e Dra. Silva"), "senhor e doutora Silva")
@@ -629,10 +631,10 @@ test("acronym spelling adds no pauses between repeated letters or before prose",
 
 test("hyphenated acronyms retain every spoken letter in prose and inline code", () => {
   const cases = [
-    ["NSU-ID", "êne ésse ú-í dê", "êne ésse ú, í dê"],
-    ["HTTP-XYZ", "agá tê tê pê-chiz ípsolôn zê", "agá tê tê pê, chiz ípsolôn zê"],
-    ["E2E-ID", "é dois é-í dê", "é dois é, í dê"],
-    ["CPU-ID", "cêpeú-í dê", "cêpeú, í dê"],
+    ["NSU-ID", "êne ésse ú-í dê", "êne ésse ú-í dê"],
+    ["HTTP-XYZ", "agá tê tê pê-chiz ípsolôn zê", "agá tê tê pê-chiz ípsolôn zê"],
+    ["E2E-ID", "é dois é-í dê", "é dois é-í dê"],
+    ["CPU-ID", "cêpeú-í dê", "cêpeú-í dê"],
   ]
   for (const [input, prose, inline] of cases) {
     assert.equal(cleanForSpeech(input), prose, input)
@@ -717,8 +719,9 @@ test("full slash dates keep contextual readings inside inline code", () => {
     assert.equal(cleanForSpeech(`\`Em ${input}\` está pronto.`), `Em ${expected} está pronto.`)
   }
   // Non-date slashes still use path extraction, rather than date protection.
-  assert.equal(stripMarkdown("`abc/def`"), "def")
-  assert.equal(stripMarkdown("`10/12/2026extra`"), "2026extra")
+  assert.equal(stripMarkdown("`abc/def`"), "abc/def")
+  assert.equal(stripMarkdown("`10/12/2026extra`"), "10/12/2026extra")
+  assert.equal(cleanForSpeech("`abc/def`"), "def")
 })
 
 test("SHA numeric patterns have no extra inline separator pause", () => {
@@ -731,8 +734,8 @@ test("SHA numeric patterns have no extra inline separator pause", () => {
     assert.equal(cleanForSpeech(`\`${input}\``), expected)
     assert.equal(cleanForSpeech(`\`${input}\` está pronto.`), `${expected} está pronto.`)
   }
-  assert.equal(stripMarkdown("`SHA-abc`"), "SHA, abc")
-  assert.equal(stripMarkdown("`SHA-256extra`"), "SHA, 256extra")
+  assert.equal(stripMarkdown("`SHA-abc`"), "SHA-abc")
+  assert.equal(stripMarkdown("`SHA-256extra`"), "SHA-256extra")
 })
 
 test("cpp extensions use Portuguese spelling without artificial pauses", () => {
@@ -747,7 +750,7 @@ test("cpp extensions use Portuguese spelling without artificial pauses", () => {
     assert.equal(cleanForSpeech(`\`${input}\`.`), `${expected}.`)
   }
   assert.equal(cleanForSpeech("`arquivo.cpp` **está pronto**."), "arquivo cê pê pê está pronto.")
-  assert.equal(stripMarkdown("`arquivo.cppx`"), "arquivo, cppx")
+  assert.equal(stripMarkdown("`arquivo.cppx`"), "arquivo.cppx")
 })
 
 test("marked spellings survive standalone extensions and path extraction", () => {
@@ -768,7 +771,7 @@ test("marked spellings survive standalone extensions and path extraction", () =>
   }
   assert.equal(cleanForSpeech("cppx"), "cppx")
   assert.equal(cleanForSpeech("cpp"), "cpp")
-  assert.equal(cleanForSpeech("`.cpp`", "auto"), "cpp")
+  assert.equal(cleanForSpeech("`.cpp`", "auto"), ".cpp")
 })
 
 test("abbreviations are spoken as words, inline and in plain text", () => {

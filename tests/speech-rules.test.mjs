@@ -197,8 +197,9 @@ test("URL mantém só o último segmento", () => {
   assert.equal(expandSymbols("https://example.com"), "")
 })
 
-test("regras em revisão ficam desligadas por padrão", () => {
-  assert.equal(expandUnits("2x"), "2x")
+test("multiplicadores ficam ativos por padrão e classes HTTP continuam opcionais", () => {
+  assert.equal(expandUnits("2x"), "2 vezes")
+  assert.equal(expandUnits("2x", { multiplier: false }), "2x")
   assert.equal(applySpeechRules("2xx"), "2xx")
   assert.equal(expandUnits("2x", { multiplier: true }), "2 vezes")
   assert.equal(applySpeechRules("2xx", { httpStatus: true }), "dois xis xis")

@@ -162,6 +162,10 @@
     "&&": "e",
     "||": "ou"
   },
+  "symbols": {
+    "-": "hífen",
+    "|": "barra vertical"
+  },
   "words": {
     "B": "bê",
     "C": "cê",
@@ -203,8 +207,10 @@
     "DICT": "díquiti",
     "CEP": "cépe",
     "SHA": "chá",
-    "IP": "ípê",
     "CSS": "cê ésse ésse",
+    "IP": "ípê",
+    "PT": "pê tê",
+    "BR": "bê érre",
 
     "CANCELLED": "cânsseld",
     "CANCELED": "cânsseld",
@@ -288,6 +294,8 @@
     "App Store": "ép stór",
     "TestFlight": "téstiflait",
 
+    "type": "táipe",
+    "check": "tchék",
     "venv": "venvi",
     "main": "mêin",
     "deploy": "diplói",
