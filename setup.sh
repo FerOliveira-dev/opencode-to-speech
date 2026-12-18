@@ -29,12 +29,61 @@ remove_plugin_spec() {
   esac
 }
 
+# Resolve qual revisão do plugin instalar.
+# Com --opencode-version, usa a versão informada diretamente; sem ele,
+# lê a versão do OpenCode instalado. Versões anteriores a 2.6 usam a tag 2.0;
+# 2.6 ou mais recentes usam a main. Sem detecção possível, usa a main.
+resolve_plugin_tag() {
+  remote_url="https://github.com/FerOliveira-dev/opencode-to-speech.git"
+  if [ -n "$OPENCODE_VERSION_ARG" ]; then
+    oc_version=$(printf '%s\n' "$OPENCODE_VERSION_ARG" | grep -Eo '[0-9]+\.[0-9]+' | head -n 1)
+    [ -n "$oc_version" ] || fail "--opencode-version inválida: $OPENCODE_VERSION_ARG (ex.: 2.6)."
+    explicit=1
+  else
+    raw=$("$OPENCODE_BIN" --version 2>/dev/null | head -n 1 || true)
+    oc_version=$(printf '%s\n' "$raw" | grep -Eo '[0-9]+\.[0-9]+' | head -n 1)
+    explicit=0
+    if [ -z "$oc_version" ]; then
+      say "Não foi possível detectar a versão do OpenCode; usando main."
+      PLUGIN_SPEC="$PLUGIN_BASE#main"
+      EXPECTED_REVISION=$(clean_env git ls-remote "$remote_url" refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')
+      return 0
+    fi
+  fi
+  oc_major=${oc_version%%.*}
+  oc_minor=${oc_version#*.}
+  old=0
+  if [ "$oc_major" -lt 2 ] || { [ "$oc_major" -eq 2 ] && [ "$oc_minor" -lt 6 ]; }; then
+    old=1
+  fi
+  if [ "$old" -eq 0 ]; then
+    PLUGIN_SPEC="$PLUGIN_BASE#main"
+    EXPECTED_REVISION=$(clean_env git ls-remote "$remote_url" refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')
+    say "OpenCode $oc_version é 2.6 ou mais recente; usando main ($EXPECTED_REVISION)."
+    return 0
+  fi
+  tag_rev=$(clean_env git ls-remote "$remote_url" refs/tags/2.0 | awk '$2 == "refs/tags/2.0" {print $1}')
+  if ! printf '%s\n' "$tag_rev" | grep -Eq '^([0-9a-f]{40}|[0-9a-f]{64})$'; then
+    if [ "$explicit" -eq 1 ]; then
+      fail "a tag 2.0 ainda não existe no repositório."
+    fi
+    say "A tag 2.0 ainda não existe no repositório; usando main."
+  else
+    PLUGIN_SPEC="$PLUGIN_BASE#2.0"
+    EXPECTED_REVISION="$tag_rev"
+    say "OpenCode $oc_version é anterior a 2.6; instalando a tag 2.0 ($tag_rev)."
+  fi
+}
+
 usage() {
   cat <<'EOF'
 Uso: curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh | sh
-     ou ./setup.sh [--bootstrap-only] [--destination DIRETÓRIO] [--help]
+     ou ./setup.sh [--bootstrap-only] [--destination DIRETÓRIO] [--opencode-version VERSÃO] [--help]
 
 Instala o plugin pelo OpenCode (`opencode plugin add`) e prepara Node.js, Python, Libra e Whisper.
+--opencode-version informa a versão do OpenCode para escolher a revisão do plugin (ex.: 2.0 ou 2.6).
+Versões anteriores a 2.6 instalam a tag 2.0; 2.6 ou mais recentes usam a main. Sem ele, usa a versão detectada no OpenCode instalado.
+Exemplo: curl -fsSL .../setup.sh | sh -s -- --opencode-version 2.6
 --bootstrap-only instala e valida Node.js e Python, sem baixar modelos.
 --destination isola modelos e runtimes de voz, preservando a instalação padrão.
 EOF
@@ -43,12 +92,17 @@ EOF
 MODE="install"
 INSTALLED_PACKAGE=0
 DESTINATION=""
+OPENCODE_VERSION_ARG=""
 while [ "$#" -gt 0 ]; do
 case "$1" in
   --confirm) ;;
   --bootstrap-only) MODE="bootstrap-only" ;;
   --installed) INSTALLED_PACKAGE=1 ;;
   --installed-bootstrap-only) INSTALLED_PACKAGE=1; MODE="bootstrap-only" ;;
+  --opencode-version)
+    [ "$#" -ge 2 ] && [ -n "$2" ] || fail "--opencode-version exige uma versão (ex.: 2.6)."
+    OPENCODE_VERSION_ARG=$2
+    shift ;;
   --destination)
     [ "$#" -ge 2 ] && [ -n "$2" ] || fail "--destination exige um diretório."
     DESTINATION=$2
@@ -204,9 +258,9 @@ if [ "$INSTALLED_PACKAGE" -eq 0 ]; then
   OPENCODE_BIN=$(command -v opencode 2>/dev/null || true)
   [ -n "$OPENCODE_BIN" ] || fail "OpenCode não foi encontrado no PATH."
   command -v git >/dev/null 2>&1 || fail "Git não encontrado; é necessário para preparar o runtime Libra."
-  EXPECTED_REVISION=$(clean_env git ls-remote https://github.com/FerOliveira-dev/opencode-to-speech.git refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')
-  printf '%s\n' "$EXPECTED_REVISION" | grep -Eq '^([0-9a-f]{40}|[0-9a-f]{64})$' || fail "não foi possível resolver a revisão main."
-  say "Instalando e atualizando o plugin pelo OpenCode (main: $EXPECTED_REVISION)."
+  resolve_plugin_tag || fail "não foi possível resolver a versão compatível do plugin."
+  printf '%s\n' "$EXPECTED_REVISION" | grep -Eq '^([0-9a-f]{40}|[0-9a-f]{64})$' || fail "não foi possível resolver a revisão de $PLUGIN_SPEC."
+  say "Instalando e atualizando o plugin pelo OpenCode ($PLUGIN_SPEC)."
   "$OPENCODE_BIN" plugin add "$PLUGIN_SPEC" || fail "o OpenCode não conseguiu instalar o plugin."
   "$OPENCODE_BIN" plugin update "$PLUGIN_SPEC" || fail "o OpenCode não conseguiu atualizar o plugin; nenhuma cópia antiga será executada."
   DEBUG_PATHS=$("$OPENCODE_BIN" debug paths) || fail "não foi possível consultar os diretórios do OpenCode."

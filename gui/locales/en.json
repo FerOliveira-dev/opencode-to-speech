@@ -1,0 +1,10 @@
+{
+  "command.dictate": "Dictate a message",
+  "command.dictate-and-send": "Dictate and send a message",
+  "command.read-aloud": "Read the last reply aloud",
+  "command.pause-resume": "Pause or resume read-aloud",
+  "command.toggle-autospeak": "Toggle auto read-aloud",
+  "settings.title": "Voice",
+  "settings.description": "Dictation (STT) and read-aloud (TTS) for the composer and session replies.",
+  "pill.dictate": "Dictate"
+}

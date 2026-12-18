@@ -3,7 +3,7 @@ import { createServer } from "node:http"
 import { randomUUID } from "node:crypto"
 import { appendFileSync } from "node:fs"
 import { Voice } from "./rpc"
-import { loadSettings, saveSettings, lastAssistantText, selectedAssistantText } from "./service"
+import { loadSettings, saveSettings, lastAssistantText, selectedAssistantText, assistantTurnID } from "./service"
 import { transcribeAudio, listOpenRouterModels, listLocalModels, GROQ_MODELS } from "./stt"
 import { cleanForSpeech, synthesize, splitForSpeech, streamPreparedSpeech, ttsMimeType } from "./tts"
 import { LIBRA_VOICES, normalizeSettings, maskKey, isMaskedKey, type TtsSettings, type VoiceSettings } from "./settings"
@@ -102,6 +102,7 @@ export default Plugin.define({
       settings: TtsSettings
       abort: AbortController
       started: boolean
+      format?: "wav"
       finished: Promise<void>
       finish: () => void
       timer: ReturnType<typeof setTimeout>
@@ -134,7 +135,7 @@ export default Plugin.define({
           entry.started = true
           clearTimeout(entry.timer)
           response.writeHead(200, {
-            "Content-Type": entry.settings.engine === "libra" ? "application/x-libra-pcm" : ttsMimeType(entry.settings),
+            "Content-Type": entry.format === "wav" ? "audio/wav" : entry.settings.engine === "libra" ? "application/x-libra-pcm" : ttsMimeType(entry.settings),
             "Cache-Control": "no-store",
             "Access-Control-Allow-Origin": "*",
           })
@@ -151,6 +152,7 @@ export default Plugin.define({
                 if (!closed) response.write(chunk)
               },
               entry.abort.signal,
+              entry.format,
             )
             if (!closed) response.end()
           } catch {
@@ -181,6 +183,11 @@ export default Plugin.define({
     }
 
     await ctx.rpc.register(Voice, {
+      assistantTurn: async (input) => {
+        const { sessionID, messageID } = input as { sessionID: string; messageID: string }
+        const messages = await ctx.session.context({ sessionID })
+        return { messageID: assistantTurnID(messages, messageID) ?? messageID }
+      },
       assistantText: async (input, call) => {
         const { sessionID, partID } = input as { sessionID: string; partID: string }
         const messages = await ctx.session.context({ sessionID })
@@ -311,7 +318,7 @@ export default Plugin.define({
 
       speakPrepare: async (input, call) => {
         if (!(await loadSettings(ctx)).enabled) return call.error("provider_error", "O plugin de voz está desativado.", { message: "O plugin de voz está desativado." })
-        const { text } = input as { text: string }
+        const { text, format } = input as { text: string; format?: "wav" }
         if (!port) {
           const message = "The local audio stream server could not start; falling back to a buffered file"
           return call.error("provider_error", message, { message })
@@ -327,6 +334,7 @@ export default Plugin.define({
           settings: settings.tts,
           abort: new AbortController(),
           started: false,
+          format,
           finished,
           finish,
           timer: setTimeout(() => {

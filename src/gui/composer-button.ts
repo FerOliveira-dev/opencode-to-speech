@@ -10,6 +10,7 @@ import { draftComposer, submitComposer, visibleComposerForm } from "./composer-s
 import { withDeadline } from "./deadline"
 import { holdReadings } from "./read-queue"
 import { readSettings } from "./settings-store"
+import { recordingLevel } from "./recording-level"
 
 // Keep the dictation controls in the composer's action row, including when
 // the host remounts the composer during a tab switch.
@@ -360,8 +361,7 @@ export function installComposerButton(ctx: Context): () => void {
   let micLevel = 0
   updateRecordingLevel = (level) => {
     if (!mic.hasAttribute("data-recording")) return
-    const target = Math.min(1, Math.max(0, (level - 0.01) * 14))
-    micLevel += (target - micLevel) * (target > micLevel ? 0.45 : 0.15)
+    micLevel = recordingLevel(micLevel, level)
     mic.style.setProperty("--voice-mic-level", micLevel.toFixed(3))
   }
   const retry = button("voice-retry", "Tentar novamente", "", () => void finishDictation(ctx, true, !!state.draft?.submitIntent))

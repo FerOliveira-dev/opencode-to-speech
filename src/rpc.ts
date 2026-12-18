@@ -73,6 +73,17 @@ const setupStatus = { type: "object", properties: { supported: { type: "boolean"
 export const Voice = Rpc.define({
   id: "opencode-to-speech.rpc",
   methods: {
+    assistantTurn: {
+      input: {
+        type: "object",
+        properties: { sessionID: { type: "string" }, messageID: { type: "string" } },
+        required: ["sessionID", "messageID"], additionalProperties: false,
+      },
+      output: {
+        type: "object", properties: { messageID: { type: "string" } },
+        required: ["messageID"], additionalProperties: false,
+      },
+    },
     localSetupStatus: { input: empty, output: setupStatus },
     assistantText: {
       errors: {
@@ -223,7 +234,7 @@ export const Voice = Rpc.define({
     speakPrepare: {
       input: {
         type: "object",
-        properties: { text: { type: "string" } },
+        properties: { text: { type: "string" }, format: { type: "string", enum: ["wav"] } },
         required: ["text"],
         additionalProperties: false,
       },

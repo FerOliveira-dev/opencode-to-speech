@@ -1,0 +1,210 @@
+// @ts-nocheck
+// Reading queue and automatic read-aloud, wired to the host's session events.
+
+import { createAutoRead } from "../gui/auto-read"
+import { createSpeechQueue } from "../gui/speech-queue"
+import { errorMessage, type Runtime } from "./core"
+import type { Player } from "./player"
+
+export interface ReadingSource {
+  messageID: string
+  turnID?: string
+  partID?: string
+  sessionKey?: string
+}
+
+export function matchesReadingTurn(entry: Reading, sessionKey: string, messageID: string): boolean {
+  return !!entry.source && entry.source.sessionKey === sessionKey &&
+    (entry.source.messageID === messageID || entry.source.turnID === messageID)
+}
+
+export interface Reading {
+  id: string
+  source: ReadingSource & { sessionKey: string }
+  automatic: boolean
+  text?: string | AsyncIterable<string>
+  cancel?: () => void
+  load?: () => Promise<string>
+}
+
+export interface ReadingState {
+  active?: Reading
+  waiting: readonly Reading[]
+}
+
+export interface Readings {
+  state: ReadingState
+  enqueue(entry: Reading): boolean
+  cancelWhere(matches: (entry: Reading) => boolean): void
+  clear(): void
+  hold(held: boolean): void
+  autoCancel(): void
+  dispose(): void
+}
+
+export function createReadings(rt: Runtime, player: Player): Readings {
+  const S = rt.S
+  const state: ReadingState = { active: undefined, waiting: [] }
+  let paused = false
+  let disposed = false
+
+  const queue = createSpeechQueue<Reading>({
+    async run(entry, signal) {
+      if (entry.automatic && !(rt.settings.enabled && rt.settings.tts.autoSpeak)) return
+      const text = entry.text ?? (entry.load ? await entry.load() : "")
+      signal.throwIfAborted()
+      if (entry.automatic && !(rt.settings.enabled && rt.settings.tts.autoSpeak)) return
+      if (!text) return
+      await player.play(text, entry.source)
+    },
+    stop: () => player.stop(),
+    changed: (active, waiting) => {
+      state.active = active || undefined
+      state.waiting = waiting
+      rt.refresh()
+    },
+    error: (error) => {
+      if (!disposed) rt.toastError(errorMessage(error))
+    },
+  })
+
+  function enqueue(entry: Reading): boolean {
+    if (disposed) return false
+    const accepted = queue.enqueue(entry)
+    if (accepted) void resolveTurn(entry)
+    return accepted
+  }
+
+  async function resolveTurn(entry: Reading): Promise<void> {
+    const key = entry.source.sessionKey
+    const separator = key.lastIndexOf("|")
+    if (separator < 0 || entry.source.turnID) return
+    try {
+      const result = await rt.rpc("assistantTurn", {
+        sessionID: key.slice(separator + 1), messageID: entry.source.messageID,
+      }, { server: key.slice(0, separator), timeout: 15 })
+      if (disposed || !result?.messageID) return
+      if (state.active !== entry && !state.waiting.includes(entry)) return
+      entry.source.turnID = result.messageID
+      rt.refresh()
+    } catch {
+      // Keep exact-message matching if an older server lacks the turn lookup.
+    }
+  }
+
+  function cancelWhere(matches: (entry: Reading) => boolean): void {
+    queue.cancelWhere(matches)
+  }
+
+  function clear(): void {
+    queue.clear()
+  }
+
+  function hold(held: boolean): void {
+    paused = held
+    queue.setPaused(held)
+  }
+
+  function dispose(): void {
+    disposed = true
+    for (const connection of connections) {
+      try {
+        connection.Disconnect()
+      } catch {
+        // already disconnected
+      }
+    }
+    connections.length = 0
+    autoRead.dispose()
+    queue.dispose()
+    player.stop()
+  }
+
+  const sessions = () => {
+    const seen = new Set<string>()
+    const list: any[] = []
+    for (const tab of S.Tabs.List()) {
+      if (!tab.sessionId) continue
+      const serverID = tab.server || "local"
+      const key = `${serverID}|${tab.sessionId}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      list.push({ key, id: tab.sessionId, serverID })
+    }
+    return list
+  }
+
+  const autoRead = createAutoRead({
+    sessions,
+    enabled: () => rt.settings.enabled && rt.settings.tts.autoSpeak,
+    enqueue: (session: any, text: any) => {
+      const partID = `${text.assistantMessageID}:text:${text.ordinal}`
+      return enqueue({
+        id: `${session.key}|${partID}`,
+        source: { sessionKey: session.key, messageID: text.assistantMessageID, partID },
+        automatic: true,
+        text: text.blocks ?? text.text,
+        cancel: () => {
+          try {
+            if (text.blocks && text.blocks.return) void text.blocks.return()
+          } catch {
+            // ignore
+          }
+        },
+      })
+    },
+    onError: () => rt.toastError("Não foi possível adicionar esta resposta à fila de leitura."),
+    cancel: (session: any, text: any) => {
+      cancelWhere(
+        (entry) =>
+          entry.automatic &&
+          entry.source.sessionKey === session.key &&
+          entry.source.messageID === text.assistantMessageID,
+      )
+    },
+  })
+
+  const connections: any[] = []
+  const listen = (signal: any, callback: (...args: any[]) => void) => {
+    try {
+      if (signal && typeof signal.Connect === "function") connections.push(signal.Connect(callback))
+    } catch {
+      // optional host signal
+    }
+  }
+  listen(S.Server.OnEvent("session.text.", { server: "*" }), (event: any) => {
+    if (disposed || !event || !event.data) return
+    const serverID = event.serverId || "local"
+    try {
+      if (event.type === "session.text.started") autoRead.textStarted(serverID, event.data)
+      else if (event.type === "session.text.delta") autoRead.textDelta(serverID, event.data)
+      else if (event.type === "session.text.ended") autoRead.textEnded(serverID, event.data)
+    } catch (error) {
+      rt.toastError(errorMessage(error))
+    }
+  })
+
+  listen(S.Server.OnEvent("session.execution.", { server: "*" }), (event: any) => {
+    if (disposed || !event || !event.data) return
+    if (event.type !== "session.execution.interrupted" && event.type !== "session.execution.failed") return
+    autoRead.sessionStopped(event.serverId || "local", event.data.sessionID)
+  })
+
+  listen(S.Tabs.Changed, () => {
+    if (disposed) return
+    autoRead.prune()
+    const open = new Set(sessions().map((session: any) => session.key))
+    cancelWhere((entry) => entry.automatic && !open.has(entry.source.sessionKey))
+    rt.refresh()
+  })
+
+  return {
+    state,
+    enqueue,
+    cancelWhere,
+    clear,
+    hold,
+    autoCancel: () => autoRead.cancel(),
+    dispose,
+  }
+}
