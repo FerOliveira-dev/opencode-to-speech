@@ -24,7 +24,7 @@ test("text completion queues intermediate text immediately without waiting for e
   const { state, auto } = fixture()
   const handlers = new Map()
   const unsubscribe = subscribeAutoRead({ on: (type, handler) => { handlers.set(type, handler); return () => handlers.delete(type) } }, "server", auto)
-  assert.deepEqual([...handlers.keys()], ["session.text.started", "session.text.delta", "session.text.ended", "session.execution.interrupted", "session.execution.failed"])
+  assert.deepEqual([...handlers.keys()], ["session.created", "session.text.started", "session.text.delta", "session.text.ended", "session.execution.interrupted", "session.execution.failed"])
   handlers.get("session.text.ended")({ data: text() })
   assert.equal(state.queued.length, 1)
   unsubscribe()
@@ -59,7 +59,7 @@ test("the desktop's owner-scoped listener survives opening another tab on the sa
   try {
     emit(text("a", "first"))
     setTabs([{ server }, { server }])
-    assert.equal(listeners.size, 5)
+    assert.equal(listeners.size, 6)
     emit(text("b", "second"))
     emit(text("a", "third"))
     assert.deepEqual(state.queued.map(({ text }) => text.assistantMessageID), ["first", "second", "third"])
@@ -86,6 +86,62 @@ test("disabled auto-read, closed tabs, other servers and empty text never enqueu
   auto.textEnded("other-server", text())
   auto.textEnded("server", { ...text(), text: " " })
   assert.deepEqual(state.queued, [])
+})
+
+test("a session.created event with a parent suppresses every reading of that subagent session", () => {
+  const { state, auto } = fixture()
+  state.sessions.push({ key: "server\nchild", id: "child", serverID: "server" })
+  const handlers = new Map()
+  const unsubscribe = subscribeAutoRead({ on: (type, handler) => { handlers.set(type, handler); return () => handlers.delete(type) } }, "server", auto)
+  try {
+    // Control: before the creation event the same session is read normally.
+    auto.textEnded("server", text("child", "before"))
+    assert.deepEqual(state.queued.map((entry) => entry.key), ["server\nchild"])
+    state.queued.length = 0
+    handlers.get("session.created")({ data: { sessionID: "child", parentID: "parent" } })
+    auto.textStarted("server", text("child", "live"))
+    auto.textDelta("server", { ...text("child", "live"), delta: "Trabalhando na tarefa.\n\nPronto." })
+    auto.textEnded("server", text("child", "live"))
+    auto.textEnded("server", text("child", "final"))
+    assert.deepEqual(state.queued, [])
+  } finally {
+    unsubscribe()
+  }
+})
+
+test("a creation event without a parent keeps the session readable", () => {
+  const { state, auto } = fixture()
+  const handlers = new Map()
+  const unsubscribe = subscribeAutoRead({ on: (type, handler) => { handlers.set(type, handler); return () => handlers.delete(type) } }, "server", auto)
+  try {
+    handlers.get("session.created")({ data: { sessionID: "a" } })
+    auto.textEnded("server", text("a"))
+    assert.deepEqual(state.queued.map((entry) => entry.key), ["server\na"])
+  } finally {
+    unsubscribe()
+  }
+})
+
+test("the subagent option suppresses sessions the synced info reports as children", () => {
+  const { state, options } = fixture()
+  state.sessions.push({ key: "server\nchild", id: "child", serverID: "server" })
+  const control = createAutoRead(options)
+  control.textEnded("server", text("child"))
+  assert.deepEqual(state.queued.map((entry) => entry.key), ["server\nchild"])
+  state.queued.length = 0
+  const auto = createAutoRead({ ...options, subagent: (_serverID, sessionID) => sessionID === "child" })
+  auto.textStarted("server", text("child"))
+  auto.textEnded("server", text("child"))
+  assert.deepEqual(state.queued, [])
+})
+
+test("suppressing a subagent never affects its parent or other sessions", () => {
+  const { state, auto } = fixture()
+  state.sessions.push({ key: "server\nparent", id: "parent", serverID: "server" }, { key: "other-server\nchild", id: "child", serverID: "other-server" })
+  auto.markSubagent("server", "child")
+  auto.textEnded("server", text("parent"))
+  auto.textEnded("other-server", text("child"))
+  assert.deepEqual(state.queued.map((entry) => entry.key), ["server\nparent", "other-server\nchild"])
 })
 
 test("enabling auto-read only reads subsequent text events, not loaded conversation history", () => {
