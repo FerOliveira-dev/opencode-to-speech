@@ -249,12 +249,40 @@ export async function streamSpeech(text: string, tts: TtsSettings, write: (chunk
 }
 
 /** Server-prepared blocks have already passed through normalization exactly once. */
-export async function streamPreparedSpeech(text: string, tts: TtsSettings, write: (chunk: Buffer) => void, signal?: AbortSignal): Promise<void> {
+export async function streamPreparedSpeech(text: string, tts: TtsSettings, write: (chunk: Buffer) => void, signal?: AbortSignal, format?: "wav"): Promise<void> {
+  let started = false
   await synthesizePocket([text], signal, {
     engine: "libra", voice: tts.voice, style: tts.libraStyle, lang: tts.libraLanguage, pace: tts.libraPace, seed: tts.libraSeed, temperature: tts.libraTemperature, gap: tts.libraGap,
-    onAudio: (pcm) => { const header = Buffer.alloc(4); header.writeUInt32LE(pcm.length); write(Buffer.concat([header, pcm])) },
+    onAudio: (pcm) => {
+      if (format === "wav") {
+        if (!started) {
+          // Unknown-length PCM WAV: native players can consume samples as they
+          // arrive rather than waiting for a final file length or HTTP EOF.
+          const header = Buffer.alloc(44)
+          header.write("RIFF", 0)
+          header.writeUInt32LE(0xffffffff, 4)
+          header.write("WAVEfmt ", 8)
+          header.writeUInt32LE(16, 16)
+          header.writeUInt16LE(1, 20)
+          header.writeUInt16LE(1, 22)
+          header.writeUInt32LE(24000, 24)
+          header.writeUInt32LE(48000, 28)
+          header.writeUInt16LE(2, 32)
+          header.writeUInt16LE(16, 34)
+          header.write("data", 36)
+          header.writeUInt32LE(0xffffffff, 40)
+          write(header)
+          started = true
+        }
+        write(pcm)
+      } else {
+        const header = Buffer.alloc(4)
+        header.writeUInt32LE(pcm.length)
+        write(Buffer.concat([header, pcm]))
+      }
+    },
   })
-  write(Buffer.alloc(4))
+  if (format !== "wav") write(Buffer.alloc(4))
 }
 
 export function ttsMimeType(_tts: TtsSettings): string { return "audio/wav" }

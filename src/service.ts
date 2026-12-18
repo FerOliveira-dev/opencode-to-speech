@@ -20,6 +20,18 @@ export interface MessageLite {
   content?: readonly { type?: string; text?: string }[]
 }
 
+/** Desktop groups consecutive assistant steps under the first assistant id. */
+export function assistantTurnID(messages: readonly MessageLite[], messageID: string): string | undefined {
+  let anchor: string | undefined
+  for (const message of messages) {
+    if (message.type === "user" || message.type === "note" || message.type === "synthetic") anchor = undefined
+    if (message.type !== "assistant") continue
+    anchor ??= message.id
+    if (message.id === messageID) return anchor
+  }
+  return undefined
+}
+
 /** Text part of one message, addressed by the timeline's `<message>:text:<ordinal>` id. */
 export function selectedMessageText(message: MessageLite | undefined, partID: string): { messageID: string; text: string } | undefined {
   const match = /^(.*):text:(\d+)$/.exec(partID)

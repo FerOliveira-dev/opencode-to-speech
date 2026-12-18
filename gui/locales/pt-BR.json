@@ -1,0 +1,10 @@
+{
+  "command.dictate": "Ditar uma mensagem",
+  "command.dictate-and-send": "Ditar e enviar uma mensagem",
+  "command.read-aloud": "Ler em voz alta a última resposta",
+  "command.pause-resume": "Pausar ou retomar a leitura em voz alta",
+  "command.toggle-autospeak": "Alternar leitura automática",
+  "settings.title": "Voz",
+  "settings.description": "Ditado (STT) e leitura em voz alta (TTS) para o campo de mensagem e as respostas das sessões.",
+  "pill.dictate": "Ditar"
+}

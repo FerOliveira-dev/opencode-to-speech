@@ -1,0 +1,684 @@
+// @ts-nocheck
+// Voice settings page on the host's native settings controls.
+
+import { LIBRA_VOICES, LIBRA_LANGUAGES, LIBRA_STYLE_OPTIONS, type VoiceSettings } from "../settings"
+import { ui, errorMessage, base64ToBytes, type Runtime } from "./core"
+
+const providerOptions = [
+  { value: "whisper", label: "Whisper local (gerenciado pelo plugin)" },
+  { value: "openrouter", label: "OpenRouter" },
+  { value: "groq", label: "Groq" },
+  { value: "local", label: "Local server" },
+]
+
+const languageOptions = [
+  { value: "", label: "Auto-detect" },
+  { value: "pt", label: "Português" },
+  { value: "en", label: "English" },
+  { value: "es", label: "Español" },
+  { value: "fr", label: "Français" },
+  { value: "de", label: "Deutsch" },
+  { value: "it", label: "Italiano" },
+  { value: "ja", label: "日本語" },
+  { value: "nl", label: "Nederlands" },
+  { value: "ru", label: "Русский" },
+]
+
+const temperatureOptions = [
+  { value: "0", label: "0 (model default)" },
+  { value: "0.2", label: "0.2" },
+  { value: "0.5", label: "0.5" },
+  { value: "1", label: "1" },
+]
+
+const engineOptions = [{ value: "libra", label: "Libra TTS (local, offline)" }]
+
+const SETUP_COMMAND = "curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh | sh"
+
+interface Field {
+  editor: any
+  sync: (value: string, force?: boolean) => void
+}
+
+export function createSettingsPage(ctx: any, rt: Runtime) {
+  const S = rt.S
+  const fields = new Map<string, Field>()
+  const state: any = {
+    models: [] as { id: string; name: string; price?: string }[],
+    voices: [] as { shortName: string; name: string; gender: string; locale: string }[],
+    loading: false,
+    playingSample: false,
+    micLevel: 0,
+    micActive: false,
+    micError: "",
+    setup: undefined as any,
+    setupChecking: false,
+    loadToken: 0,
+    lastSelection: "",
+    micCapture: null as any,
+    micLevelAt: 0,
+  }
+
+  function addField(key: string, initial: string, onInput: (value: string) => void): Field {
+    const editor = ctx.CreateEditor(initial)
+    let applying = false
+    editor.Changed.Connect((text: string) => {
+      if (applying) return
+      onInput(text)
+    })
+    const field: Field = {
+      editor,
+      sync(value: string, force = false) {
+        if (applying) return
+        if (!force && editor.Focused()) return
+        if (editor.Text() === value) return
+        applying = true
+        try {
+          editor.SetText(value)
+        } finally {
+          applying = false
+        }
+      },
+    }
+    fields.set(key, field)
+    return field
+  }
+
+  const settings = () => rt.settings as any
+  const s = () => settings().stt
+  const t = () => settings().tts
+
+  const patchStt = (patch: any) =>
+    void rt.patch({ stt: { ...s(), ...patch } })
+  const patchTts = (patch: any) =>
+    void rt.patch({ tts: { ...t(), ...patch } })
+
+  const modelValue = (): string => {
+    const current = s()
+    if (current.provider === "openrouter") return current.openrouterModel
+    if (current.provider === "groq") return current.groqModel
+    return current.localModel
+  }
+
+  const modelField = addField("sttModel", modelValue(), (value) => setModel(value))
+
+  function setModel(value: string) {
+    const current = s()
+    if (current.provider === "openrouter") patchStt({ openrouterModel: value })
+    else if (current.provider === "groq") patchStt({ groqModel: value })
+    else patchStt({ localModel: value })
+  }
+
+  addField("prompt", "", (value) => patchStt({ prompt: value }))
+  addField("localBaseUrl", "", (value) => patchStt({ localBaseUrl: value }))
+  addField("localApiKey", "", (value) => patchStt({ localApiKey: value }))
+  addField("openrouterApiKey", "", (value) => patchStt({ openrouterApiKey: value }))
+  addField("groqApiKey", "", (value) => patchStt({ groqApiKey: value }))
+  addField("libraSeed", "0", (value) => {
+    if (/^\d+$/.test(value) && Number(value) <= 2147483647) patchTts({ libraSeed: Number(value) })
+  })
+  addField("libraSampleText", "", (value) => patchTts({ libraSampleText: value.slice(0, 2000) }))
+
+  function fieldNode(key: string, value: string, props: any = {}) {
+    const field = fields.get(key)!
+    field.sync(value, !!props.force)
+    const { force: _force, ...rest } = props
+    return ui.field({
+      key: `field-${key}`,
+      editor: field.editor,
+      w: 260,
+      ...rest,
+    })
+  }
+
+  const withCurrent = (list: { value: string; label: string }[], current: string) => {
+    if (current && !list.some((option) => option.value === current)) {
+      list = [{ value: current, label: current }, ...list]
+    }
+    return list
+  }
+
+  async function refreshLists() {
+    const token = ++state.loadToken
+    state.loading = true
+    rt.refresh()
+    try {
+      const [modelResult, voiceResult] = await Promise.all([
+        rt.rpc("listModels", { provider: s().provider }).catch(() => ({ models: [] })),
+        rt.rpc("listVoices", {}).catch(() => ({ voices: [] })),
+      ])
+      if (token !== state.loadToken) return
+      state.models = (modelResult && modelResult.models) || []
+      state.voices = (voiceResult && voiceResult.voices) || []
+    } finally {
+      if (token === state.loadToken) {
+        state.loading = false
+        rt.refresh()
+      }
+    }
+  }
+
+  function syncSelection() {
+    const selection = `${s().provider}|${t().engine}`
+    if (selection !== state.lastSelection) {
+      state.lastSelection = selection
+      task.spawn(refreshLists)
+    }
+  }
+
+  async function checkSetup() {
+    state.setupChecking = true
+    rt.refresh()
+    try {
+      state.setup = await rt.rpc("localSetupStatus", {})
+    } catch {
+      state.setup = undefined
+      rt.toastError("Não foi possível verificar os modelos locais.")
+    } finally {
+      state.setupChecking = false
+      rt.refresh()
+    }
+  }
+  task.spawn(checkSetup)
+
+  async function playSample() {
+    if (state.playingSample) return
+    state.playingSample = true
+    rt.refresh()
+    try {
+      const result = await rt.rpc("speak", { text: t().libraSampleText }, { timeout: 120 })
+      const bytes = await base64ToBytes(result.audioBase64)
+      await S.Audio.PlayBytesAsync(bytes, result.mimeType || "audio/mpeg", {
+        volume: Math.max(0, Math.min(1, (t().volume ?? 100) / 100)),
+      })
+    } catch (error) {
+      rt.toastError(`TTS error: ${errorMessage(error)}`)
+    } finally {
+      state.playingSample = false
+      rt.refresh()
+    }
+  }
+
+  async function toggleMicTest() {
+    if (state.micActive) {
+      stopMicTest()
+      return
+    }
+    state.micError = ""
+    try {
+      const handle = await S.Audio.StartCaptureAsync({ format: "wav", sampleRate: 16000, channels: 1, maxSeconds: 600 })
+      if (!handle) throw new Error("Microfone indisponível nesta janela")
+      state.micCapture = handle
+      state.micActive = true
+      try {
+        handle.Level.Connect((level: any) => {
+          if (!state.micActive) return
+          const value = typeof level === "number" ? level : Array.isArray(level) ? Number(level[0]) || 0 : 0
+          state.micLevel = value
+          const now = Date.now()
+          if (now - state.micLevelAt >= 80) {
+            state.micLevelAt = now
+            rt.refresh()
+          }
+        })
+      } catch {
+        // level meter is cosmetic
+      }
+      rt.refresh()
+    } catch (error) {
+      state.micError = errorMessage(error)
+      rt.refresh()
+    }
+  }
+
+  function stopMicTest() {
+    state.micActive = false
+    state.micLevel = 0
+    const capture = state.micCapture
+    state.micCapture = null
+    try {
+      if (capture) capture.Cancel()
+    } catch {
+      // already stopped
+    }
+    rt.refresh()
+  }
+
+  function dispose() {
+    stopMicTest()
+  }
+
+  function render(view: any) {
+    rt.markSettingsVisible()
+    const micWidth = Math.max(0, Math.min(100, Math.round(state.micLevel * 400)))
+    const setupKey = state.setup
+      ? `${state.setup.supported ? 1 : 0}${state.setup.libraReady ? 1 : 0}${state.setup.whisperReady ? 1 : 0}`
+      : "?"
+    const editorsKey = Array.from(fields.values())
+      .map((field) => field.editor.Version())
+      .join(",")
+    return view.Memo("voice-settings", `${rt.sig.Version()}|${editorsKey}|${state.loading}|${state.playingSample}|${state.micActive}|${micWidth}|${state.micError}|${state.setupChecking}|${setupKey}|${state.models.length}|${state.voices.length}`, () => {
+      const current = settings()
+      const stt = s()
+      const tts = t()
+      syncSelection()
+      modelField.sync(modelValue(), true)
+
+      const row = (id: string, title: string, description: string | undefined, control?: any) =>
+        ui.settingsRow({ key: `row-${id}`, id, title, ...(description ? { description } : {}) }, control)
+
+      const rowsEnabled = [
+        row(
+          "enabled",
+          "Ativar plugin de voz",
+          "Inicia os modelos locais selecionados com o OpenCode e os mantém em memória. Ao desativar, o ditado e a leitura são desligados e a memória é liberada.",
+          ui.switch({
+            key: "switch-enabled",
+            checked: settings().enabled,
+            label: "Ativar plugin de voz",
+            onChange: (event: any) => void rt.patch({ enabled: !!event.checked }),
+          }),
+        ),
+      ]
+
+      const setupStatus = state.setup
+        ? `${state.setup.supported ? "Plataforma suportada." : "Plataforma não suportada."} Libra: ${state.setup.libraReady ? "arquivos presentes" : "não preparado"}. Whisper: ${state.setup.whisperReady ? "arquivos presentes" : "não preparado"}.`
+        : "Verificando instalação..."
+      const rowsSetup = [
+        row(
+          "setup-command",
+          "Instalador recomendado",
+          `Execute no terminal: ${SETUP_COMMAND}. O comando instala o plugin no OpenCode e prepara Node.js, Python, Libra e Whisper usando os arquivos do pacote baixado pelo próprio OpenCode. Os downloads podem ser retomados se forem interrompidos.`,
+        ),
+        row(
+          "setup-requirements",
+          "Pré-requisitos",
+          "Mac Apple Silicon ou Ubuntu/Linux x64 com NVIDIA; shell, curl, tar e Git. Node.js e Python são preparados pelo setup. O Whisper usa runtime pré-compilado, sem CMake ou CUDA Toolkit; no Linux exige driver NVIDIA compatível e bibliotecas de execução do sistema. Não há pacote Linux ARM64. O setup não usa sudo nem altera pacotes do sistema.",
+        ),
+        row(
+          "setup-status",
+          "Estado dos componentes",
+          setupStatus,
+          ui.button({
+            key: "setup-refresh",
+            text: state.setupChecking ? "Verificando..." : "Atualizar estado",
+            disabled: !!state.setupChecking,
+            onPress: () => void checkSetup(),
+          }),
+        ),
+      ]
+
+      const models = state.models
+      const voices = state.voices
+      const modelOptions = withCurrent(
+        models.map((model: any) => ({
+          value: model.id,
+          label: model.price ? `${model.id} · ${model.price}` : model.id,
+        })),
+        modelValue(),
+      )
+      const voiceOptions = withCurrent(
+        voices.map((voice: any) => ({ value: voice.shortName, label: voice.shortName })),
+        tts.voice,
+      )
+
+      const modelRow = stt.provider === "whisper"
+        ? row("stt-model-whisper", "Whisper Large V3 Turbo Q5", "O plugin carrega o modelo ao iniciar e o mantém em memória entre transcrições.")
+        : row(
+            "stt-model",
+            "Model",
+            "Exact model id, or pick from the list.",
+            ui.col({ key: "model-stack", gap: 6 }, [
+              fieldNode("sttModel", modelValue(), { label: "STT model", force: true }),
+              ui.select({
+                key: "stt-model-select",
+                options: modelOptions,
+                value: modelValue(),
+                onChange: (event: any) => {
+                  setModel(event.value)
+                  modelField.sync(event.value, true)
+                },
+                disabled: !!state.loading,
+                label: "Model list",
+                w: 260,
+              }),
+            ]),
+          )
+
+      const rowsStt: any[] = [
+        row(
+          "stt-provider",
+          "Provider",
+          "Where audio is transcribed.",
+          ui.select({
+            key: "stt-provider-select",
+            options: providerOptions,
+            value: stt.provider,
+            onChange: (event: any) => patchStt({ provider: event.value }),
+            label: "STT provider",
+            w: 280,
+          }),
+        ),
+        modelRow,
+        row(
+          "stt-language",
+          "Language",
+          "ISO 639-1 code, or auto-detect.",
+          ui.select({
+            key: "stt-language-select",
+            options: languageOptions,
+            value: stt.language,
+            onChange: (event: any) => patchStt({ language: event.value }),
+            label: "Language",
+            w: 220,
+          }),
+        ),
+        row(
+          "stt-prompt",
+          "Prompt",
+          "Optional vocabulary/context hint for transcription; it is not a reliable punctuation or formatting instruction.",
+          fieldNode("prompt", stt.prompt, { label: "Prompt", placeholder: "e.g. technical terms: SolidJS, opencode" }),
+        ),
+        row(
+          "stt-temperature",
+          "Temperature",
+          "Lower is more deterministic.",
+          ui.select({
+            key: "stt-temperature-select",
+            options: temperatureOptions,
+            value: String(stt.temperature),
+            onChange: (event: any) => patchStt({ temperature: Number(event.value) }),
+            label: "Temperature",
+            w: 220,
+          }),
+        ),
+      ]
+
+      if (stt.provider === "local") {
+        rowsStt.push(
+          row(
+            "stt-local-url",
+            "Local server URL",
+            "OpenAI-compatible endpoint, e.g. http://localhost:8000 (faster-whisper-server, whisper.cpp).",
+            fieldNode("localBaseUrl", stt.localBaseUrl, { label: "Local base URL", placeholder: "http://localhost:8000" }),
+          ),
+          row(
+            "stt-local-key",
+            "Local API key",
+            "Optional for local servers.",
+            fieldNode("localApiKey", stt.localApiKey, { label: "Local API key", placeholder: "Optional", secure: true }),
+          ),
+        )
+      }
+
+      rowsStt.push(
+        row(
+          "stt-openrouter-key",
+          "OpenRouter API key",
+          stt.hasOpenrouterKey
+            ? "Saved. Type a new key to replace it, or clear the field to remove."
+            : "Saved in this plugin only. Or set OPENROUTER_API_KEY in the environment.",
+          ui.row({ key: "openrouter-row", gap: 8, align: "center" }, [
+            fieldNode("openrouterApiKey", stt.openrouterApiKey, { label: "OpenRouter API key", placeholder: "sk-or-v1-…", secure: true }),
+            ...(stt.hasOpenrouterKey
+              ? [
+                  ui.button({
+                    key: "openrouter-remove",
+                    text: "Remove",
+                    onPress: () => {
+                      patchStt({ openrouterApiKey: "" })
+                      const field = fields.get("openrouterApiKey")
+                      if (field) field.sync("", true)
+                    },
+                  }),
+                ]
+              : []),
+          ]),
+        ),
+        row(
+          "stt-groq-key",
+          "Groq API key",
+          stt.hasGroqKey
+            ? "Saved. Type a new key to replace it, or clear the field to remove."
+            : "Saved in this plugin only. Or set GROQ_API_KEY in the environment.",
+          ui.row({ key: "groq-row", gap: 8, align: "center" }, [
+            fieldNode("groqApiKey", stt.groqApiKey, { label: "Groq API key", placeholder: "gsk_…", secure: true }),
+            ...(stt.hasGroqKey
+              ? [
+                  ui.button({
+                    key: "groq-remove",
+                    text: "Remove",
+                    onPress: () => {
+                      patchStt({ groqApiKey: "" })
+                      const field = fields.get("groqApiKey")
+                      if (field) field.sync("", true)
+                    },
+                  }),
+                ]
+              : []),
+          ]),
+        ),
+        row(
+          "stt-mic",
+          "Microphone",
+          "Check the input level before dictating.",
+          ui.row({ key: "mic-row", gap: 10, align: "center" }, [
+            ui.box(
+              {
+                key: "mic-meter",
+                w: 140,
+                h: 8,
+                radius: 4,
+                fill: "surface-3",
+                clip: 4,
+              },
+              [
+                ui.box({
+                  key: "mic-meter-fill",
+                  w: `${Math.max(0, Math.min(100, micWidth))}%`,
+                  h: 8,
+                  fill: state.micActive ? "accent" : "text-weaker",
+                }),
+              ],
+            ),
+            ui.button({
+              key: "mic-test-button",
+              text: state.micActive ? "Stop test" : "Test microphone",
+              onPress: () => void toggleMicTest(),
+            }),
+          ]),
+        ),
+      )
+      if (state.micError) {
+        rowsStt.push(row("stt-mic-error", "", state.micError))
+      }
+
+      const styleOptions = LIBRA_STYLE_OPTIONS.map((option) => ({ value: option.value, label: option.label }))
+      const rowsTts: any[] = [
+        row(
+          "tts-engine",
+          "Engine",
+          "Selecione Kokoro para escolher uma voz local em português brasileiro na lista abaixo.",
+          ui.select({
+            key: "tts-engine-select",
+            options: engineOptions,
+            value: tts.engine,
+            onChange: () => {},
+            label: "TTS engine",
+            w: 260,
+          }),
+        ),
+      ]
+      if (tts.engine === "libra") {
+        rowsTts.push(
+          row(
+            "tts-voice",
+            "Voz",
+            "Oito presets do Libra. Um único modelo residente, com síntese offline e streaming.",
+            ui.select({
+              key: "tts-voice-select",
+              options: LIBRA_VOICES.map((voice) => ({ value: voice, label: voice[0].toUpperCase() + voice.slice(1) })),
+              value: tts.voice,
+              onChange: (event: any) => patchTts({ voice: event.value }),
+              label: "Voz Libra TTS",
+              w: 220,
+            }),
+          ),
+          row(
+            "tts-style",
+            "Modo da voz",
+            "Estilo próprio do Libra, sem filtros no áudio. Cada opção usa uma instrução treinada do modelo; as variações mudam o timbre e a entrega.",
+            ui.select({
+              key: "tts-style-select",
+              options: styleOptions,
+              value: tts.libraStyle,
+              onChange: (event: any) =>
+                patchTts({ libraStyle: event.value, ...(event.value ? {} : { libraPace: "" }) }),
+              label: "Modo Libra TTS",
+              w: 280,
+            }),
+          ),
+          row(
+            "tts-language-libra",
+            "Idioma",
+            "Português mantém a normalização PT-BR. Auto usa a detecção do Libra; texto latino é tratado como inglês.",
+            ui.select({
+              key: "tts-language-select",
+              options: LIBRA_LANGUAGES.map((value) => ({
+                value,
+                label: value === "pt" ? "Português (pt)" : value === "auto" ? "Automático" : value,
+              })),
+              value: tts.libraLanguage,
+              onChange: (event: any) => patchTts({ libraLanguage: event.value }),
+              label: "Idioma Libra",
+              w: 220,
+            }),
+          ),
+          row(
+            "tts-pace",
+            "Ritmo do Libra",
+            "Slow ou fast exigem um estilo. Não é alteração de velocidade do player.",
+            ui.select({
+              key: "tts-pace-select",
+              options: [
+                { value: "", label: "Original" },
+                { value: "slow", label: "Lento (slow)" },
+                { value: "fast", label: "Rápido (fast)" },
+              ],
+              value: tts.libraPace,
+              onChange: (event: any) => patchTts({ libraPace: event.value }),
+              disabled: !tts.libraStyle,
+              label: "Ritmo Libra",
+              w: 220,
+            }),
+          ),
+          row(
+            "tts-seed",
+            "Seed",
+            "Inteiro de 0 a 2147483647. Mesma seed, texto e parâmetros reproduzem a geração.",
+            fieldNode("libraSeed", String(tts.libraSeed), { label: "Seed Libra", mono: true }),
+          ),
+          row(
+            "tts-temperature-libra",
+            "Temperatura",
+            "De 0,05 a 2,0. Padrão do modelo: 0,5.",
+            ui.select({
+              key: "tts-temperature-select",
+              options: withCurrent(
+                Array.from({ length: 40 }, (_, index) => {
+                  const value = String((index + 1) / 20)
+                  return { value, label: value }
+                }),
+                String(tts.libraTemperature),
+              ),
+              value: String(tts.libraTemperature),
+              onChange: (event: any) => patchTts({ libraTemperature: Number(event.value) }),
+              label: "Temperatura Libra",
+              w: 220,
+            }),
+          ),
+          row(
+            "tts-gap",
+            "Intervalo entre frases",
+            "Silêncio em segundos entre enunciados, de 0 a 10. Padrão: 0,3.",
+            ui.select({
+              key: "tts-gap-select",
+              options: withCurrent(
+                Array.from({ length: 101 }, (_, index) => {
+                  const value = String(index / 10)
+                  return { value, label: `${value} s` }
+                }),
+                String(tts.libraGap),
+              ),
+              value: String(tts.libraGap),
+              onChange: (event: any) => patchTts({ libraGap: Number(event.value) }),
+              label: "Gap Libra",
+              w: 220,
+            }),
+          ),
+          row(
+            "tts-sample-text",
+            "Texto para testar",
+            "Até 2000 caracteres neste campo. A leitura automática continua usando o texto da resposta completa.",
+            fieldNode("libraSampleText", tts.libraSampleText, { label: "Texto de teste Libra", w: 320 }),
+          ),
+        )
+      }
+      rowsTts.push(
+        row(
+          "tts-volume",
+          "Volume",
+          "Somente o plugin: 0% silencia e 100% mantém o áudio original, sem amplificação. Não altera o volume do computador.",
+          ui.select({
+            key: "tts-volume-select",
+            options: withCurrent(
+              Array.from({ length: 21 }, (_, index) => ({ value: String(index * 5), label: `${index * 5}%` })),
+              String(tts.volume),
+            ),
+            value: String(tts.volume),
+            onChange: (event: any) => patchTts({ volume: Number(event.value) }),
+            label: "Volume do plugin",
+            w: 160,
+          }),
+        ),
+        row(
+          "tts-autospeak",
+          "Auto read-aloud",
+          "Lê mensagens intermediárias e finais das abas abertas, em uma fila única. Trocar de aba não interrompe a leitura.",
+          ui.switch({
+            key: "switch-autospeak",
+            checked: tts.autoSpeak,
+            label: "Auto read-aloud",
+            onChange: (event: any) => patchTts({ autoSpeak: !!event.checked }),
+          }),
+        ),
+        row(
+          "tts-test",
+          "Test",
+          "Listen to a short sample in the current voice.",
+          ui.button({
+            key: "tts-play-sample",
+            text: "Play sample",
+            loading: !!state.playingSample,
+            onPress: () => void playSample(),
+          }),
+        ),
+      )
+
+      return ui.box(
+        { key: "voice-settings-root", w: "full", h: "full", scrollY: true, pad: 24, align: "center" },
+        [
+          ui.col({ key: "voice-settings-col", w: "full", gap: 18 }, [
+            ui.settingsList({ key: "list-enabled", title: "Plugin de voz" }, rowsEnabled),
+            ui.settingsList({ key: "list-setup", title: "Instalação local de voz" }, rowsSetup),
+            ui.settingsList({ key: "list-stt", title: "Speech to Text (dictation)" }, rowsStt),
+            ui.settingsList({ key: "list-tts", title: "Text to Speech" }, rowsTts),
+          ]),
+        ],
+      )
+    })
+  }
+
+  return { render, dispose }
+}
+

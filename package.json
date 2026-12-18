@@ -30,11 +30,12 @@
   },
   "exports": {
     ".": "./src/index.ts",
-    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-experimental": "./gui/plugin.toml",
     "./rpc": "./src/rpc.ts"
   },
   "files": [
     "setup.sh",
+    "gui",
     "src",
     "dist",
     "tools/libra-local/*.py",

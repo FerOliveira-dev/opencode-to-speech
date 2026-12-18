@@ -1,0 +1,7 @@
+id = "opencode-to-speech"
+name = "OpenCode to Speech"
+version = "0.2.0"
+contract = "1.21"
+description = "Local dictation and streaming read-aloud for OpenCode, with Libra TTS and PT-BR normalization."
+entry = "init.js"
+capabilities = ["server-write", "microphone"]
