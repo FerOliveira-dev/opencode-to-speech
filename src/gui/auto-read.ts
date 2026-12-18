@@ -25,10 +25,25 @@ interface AutoReadOptions {
   enqueue: (session: Session, text: CompletedText) => boolean
   onError: (error: unknown) => void
   cancel?: (session: Session, text: TextIdentity) => void
+  /** True when the session is a subagent spawned by another session; its replies are never read aloud. */
+  subagent?: (serverID: string, sessionID: string) => boolean
 }
 
 export function createAutoRead(options: AutoReadOptions) {
   const seen = new Set<string>()
+  // Session IDs recorded from session.created events as children of another
+  // session (`ServerRef.key` layout: `${server id}\n${session id}`). A bounded
+  // set, like `seen`: an evicted marker only matters if that subagent keeps
+  // generating text long after its creation event was forgotten.
+  const SUBAGENT_MARKS = 2000
+  const subagents = new Set<string>()
+  const markSubagent = (serverID: string, sessionID: string): void => {
+    if (!serverID || !sessionID) return
+    const key = `${serverID}\n${sessionID}`
+    if (subagents.has(key)) return
+    subagents.add(key)
+    if (subagents.size > SUBAGENT_MARKS) subagents.delete(subagents.values().next().value!)
+  }
   const live = new Map<string, { identity: TextIdentity; pending: string; emitted: string; feed: SpeechFeed; queued: boolean }>()
   let disposed = false
   const keyOf = (serverID: string, text: TextIdentity): string => `${serverID}|${text.sessionID}|${text.assistantMessageID}:text:${text.ordinal}`
@@ -40,7 +55,12 @@ export function createAutoRead(options: AutoReadOptions) {
     for (const [key, state] of live) { void state.feed.return(); remember(key) }
     live.clear()
   }
-  const sessionFor = (serverID: string, text: TextIdentity) => options.sessions().find((item) => item.serverID === serverID && item.id === text.sessionID)
+  // Single readability gate: subagent sessions resolve to no session here, so
+  // started/delta/ended events for them are dropped instead of queued.
+  const sessionFor = (serverID: string, text: TextIdentity) => {
+    if (subagents.has(`${serverID}\n${text.sessionID}`) || options.subagent?.(serverID, text.sessionID)) return undefined
+    return options.sessions().find((item) => item.serverID === serverID && item.id === text.sessionID)
+  }
   function flush(serverID: string, key: string, final: boolean): void {
     const state = live.get(key)!
     const session = sessionFor(serverID, state.identity)
@@ -59,6 +79,7 @@ export function createAutoRead(options: AutoReadOptions) {
   }
   return {
     cancel,
+    markSubagent,
     sessionStopped(serverID: string, sessionID: string): void {
       for (const [key, state] of live) {
         if (!key.startsWith(`${serverID}|${sessionID}|`)) continue
@@ -121,6 +142,9 @@ type CompletionData = Pick<ReturnType<Context["sessions"]["list"]>[number]["serv
 
 export function subscribeAutoRead(data: CompletionData, serverID: string, autoRead: ReturnType<typeof createAutoRead>): () => void {
   const remove = [
+    // session.created carries the parent of every new session, so child
+    // sessions are recognized as subagents before any of their text arrives.
+    data.on("session.created", (event) => { if (event.data.parentID) autoRead.markSubagent(serverID, event.data.sessionID) }),
     data.on("session.text.started", (event) => autoRead.textStarted(serverID, event.data)),
     data.on("session.text.delta", (event) => autoRead.textDelta(serverID, event.data)),
     data.on("session.text.ended", (event) => autoRead.textEnded(serverID, event.data)),

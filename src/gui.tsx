@@ -60,6 +60,9 @@ export default Plugin.define({
 
     const autoRead = createAutoRead({
       sessions: () => ctx.sessions.list().map((session) => ({ key: session.key, id: session.id, serverID: session.server.id })),
+      // Fallback for subagent sessions this window did not see created: the
+      // synced session info carries parentID for sessions spawned by tasks.
+      subagent: (serverID, sessionID) => Boolean(ctx.servers.get(serverID)?.data.session.get(sessionID)?.parentID),
       enabled: () => readSettings().enabled && readSettings().tts.autoSpeak,
       enqueue: (session, text) => {
         const partID = `${text.assistantMessageID}:text:${text.ordinal}`
