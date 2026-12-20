@@ -36,7 +36,50 @@ module.exports = plugin.defineWindow((ctx: any) => {
   }
   const dictate = createDictation(rt)
   installDictationEnter(rt, dictate)
-  installComposerControls(rt, dictate)
+  // Deterministic playback state to exercise the real toolbar renderer/cache.
+  // Audio playback/cancellation itself is covered by gui-ps-player tests.
+  let speaking = false
+  const readingState = { active: undefined as any, waiting: [] as any[] }
+  const reading = {
+    readLast: () => {
+      speaking = true
+      readingState.active = { source: { messageID: "last-response" } }
+      rt.refresh()
+    },
+    canReadLast: () => !!services.Sessions.Routed()?.id,
+    player: {
+      active: () => speaking,
+      stop: () => { speaking = false; rt.refresh() },
+    },
+    readings: {
+      state: readingState,
+      autoCancel() {},
+      clear: () => {
+        readingState.active = undefined
+        readingState.waiting = []
+        rt.refresh()
+      },
+    },
+  }
+  installComposerControls(rt, dictate, reading as any)
+  ctx.AddComposerPill({
+    id: "simulate-reading",
+    show: () => ({ label: "Simulate reading" }),
+    run: () => {
+      speaking = true
+      readingState.active = { source: { messageID: "intermediate-1" } }
+      rt.refresh()
+    },
+  })
+  ctx.AddComposerPill({
+    id: "next-reading-step",
+    show: () => ({ label: "Next reading step" }),
+    run: () => {
+      readingState.active = { source: { messageID: "intermediate-2" } }
+      readingState.waiting.push({ source: { messageID: "intermediate-3" } })
+      rt.refresh()
+    },
+  })
   ctx.AddComposerPill({
     id: "native-test-status",
     show: () => {

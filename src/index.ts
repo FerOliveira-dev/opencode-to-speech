@@ -186,7 +186,8 @@ export default Plugin.define({
       assistantTurn: async (input) => {
         const { sessionID, messageID } = input as { sessionID: string; messageID: string }
         const messages = await ctx.session.context({ sessionID })
-        return { messageID: assistantTurnID(messages, messageID) ?? messageID }
+        const turnID = assistantTurnID(messages, messageID)
+        return { messageID: turnID ?? messageID, resolved: !!turnID }
       },
       assistantText: async (input, call) => {
         const { sessionID, partID } = input as { sessionID: string; partID: string }

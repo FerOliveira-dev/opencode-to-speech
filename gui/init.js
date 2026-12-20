@@ -1836,6 +1836,8 @@ function createReadings(rt, player) {
   const state = { active: void 0, waiting: [] };
   let paused = false;
   let disposed = false;
+  const resolving = /* @__PURE__ */ new Set();
+  const retry = /* @__PURE__ */ new Set();
   const queue = createSpeechQueue({
     async run(entry, signal) {
       if (entry.automatic && !(rt.settings.enabled && rt.settings.tts.autoSpeak)) return;
@@ -1865,6 +1867,11 @@ function createReadings(rt, player) {
     const key = entry.source.sessionKey;
     const separator = key.lastIndexOf("|");
     if (separator < 0 || entry.source.turnID) return;
+    if (resolving.has(entry)) {
+      retry.add(entry);
+      return;
+    }
+    resolving.add(entry);
     try {
       const result = await rt.rpc("assistantTurn", {
         sessionID: key.slice(separator + 1),
@@ -1872,10 +1879,22 @@ function createReadings(rt, player) {
       }, { server: key.slice(0, separator), timeout: 15 });
       if (disposed || !result?.messageID) return;
       if (state.active !== entry && !state.waiting.includes(entry)) return;
+      if (result.resolved === false || result.resolved !== true && result.messageID === entry.source.messageID) return;
       entry.source.turnID = result.messageID;
       rt.refresh();
     } catch {
+    } finally {
+      resolving.delete(entry);
+      const again = retry.delete(entry);
+      if (again && !disposed && (state.active === entry || state.waiting.includes(entry))) {
+        void resolveTurn(entry);
+      }
     }
+  }
+  function resolvePendingTurns() {
+    if (disposed) return;
+    if (state.active) void resolveTurn(state.active);
+    for (const entry of state.waiting) void resolveTurn(entry);
   }
   function cancelWhere(matches) {
     queue.cancelWhere(matches);
@@ -1952,6 +1971,7 @@ function createReadings(rt, player) {
       if (event.type === "session.text.started") autoRead.textStarted(serverID, event.data);
       else if (event.type === "session.text.delta") autoRead.textDelta(serverID, event.data);
       else if (event.type === "session.text.ended") autoRead.textEnded(serverID, event.data);
+      resolvePendingTurns();
     } catch (error) {
       rt.toastError(errorMessage(error));
     }
@@ -1968,6 +1988,7 @@ function createReadings(rt, player) {
     cancelWhere((entry) => entry.automatic && !open.has(entry.source.sessionKey));
     rt.refresh();
   });
+  listen(S.Sessions?.Changed, resolvePendingTurns);
   return {
     state,
     enqueue,
@@ -1979,16 +2000,52 @@ function createReadings(rt, player) {
   };
 }
 
+// src/gui-ps/reading-controls.ts
+function renderReadingControl(player, readings, readLast, enabled = true) {
+  const stoppable = player.active() || !!readings.state.active || readings.state.waiting.length > 0;
+  if (!stoppable) {
+    if (!readLast) return null;
+    return ui.iconButton({
+      key: "voice-read-last",
+      icon: "speaker",
+      label: "Ouvir \xFAltima resposta",
+      help: "Ouvir \xFAltima resposta",
+      variant: "ghost-muted",
+      size: "small",
+      disabled: !enabled,
+      onPress: () => {
+        if (enabled) readLast();
+      }
+    });
+  }
+  return ui.iconButton({
+    key: "voice-stop-reading",
+    icon: "stop",
+    label: "Parar toda a leitura",
+    help: "Parar toda a leitura",
+    variant: "ghost-muted",
+    size: "small",
+    onPress: () => {
+      readings.autoCancel();
+      readings.clear();
+      player.stop();
+    }
+  });
+}
+
 // src/gui-ps/composer-controls.ts
-function installComposerControls(rt, dictate) {
+function installComposerControls(rt, dictate, reading) {
   const S = rt.S;
   const active = () => {
     rt.sig.Version();
     return rt.settings.enabled && !!dictate.target();
   };
   const ownTarget = () => !dictate.state.target || dictate.state.target === dictate.target();
+  const canStopReading = () => !!reading && (reading.player.active() || !!reading.readings.state.active || reading.readings.state.waiting.length > 0);
+  const canReadLast = () => rt.settings.enabled && (reading?.canReadLast?.() ?? true);
+  const readingControl = () => reading ? renderReadingControl(reading.player, reading.readings, reading.readLast, canReadLast()) : null;
   function controls() {
-    if (!active()) return [];
+    if (!active()) return [readingControl()].filter(Boolean);
     const state = dictate.state;
     const buttons = [];
     const button = (key, props) => ui.iconButton({
@@ -2067,6 +2124,10 @@ function installComposerControls(rt, dictate) {
         }
       }));
     }
+    if (reading) {
+      const control = readingControl();
+      if (control) buttons.unshift(control);
+    }
     return buttons;
   }
   const slot = rt.ctx.AddSlot({
@@ -2092,7 +2153,9 @@ function installComposerControls(rt, dictate) {
       state.phase,
       state.progress,
       !!state.pending,
-      ownTarget()
+      ownTarget(),
+      canStopReading(),
+      canReadLast()
     ].join("|");
     if (next === signature) return;
     signature = next;
@@ -2751,7 +2814,14 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   };
   task.spawn(() => rt.loadSettings());
-  installComposerControls(rt, dictate);
+  installComposerControls(rt, dictate, {
+    player,
+    readings,
+    readLast: () => {
+      void readLast();
+    },
+    canReadLast: () => !!S.Sessions.Routed()?.id
+  });
   const connections = [];
   const listen = (signal, callback) => {
     try {

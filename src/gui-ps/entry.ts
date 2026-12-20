@@ -40,7 +40,11 @@ module.exports = plugin.defineWindow((ctx) => {
 
   task.spawn(() => rt.loadSettings())
 
-  installComposerControls(rt, dictate)
+  installComposerControls(rt, dictate, {
+    player, readings,
+    readLast: () => { void readLast() },
+    canReadLast: () => !!S.Sessions.Routed()?.id,
+  })
 
   const connections: any[] = []
   const listen = (signal: any, callback: (...args: any[]) => void) => {

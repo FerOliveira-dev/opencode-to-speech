@@ -80,7 +80,7 @@ export const Voice = Rpc.define({
         required: ["sessionID", "messageID"], additionalProperties: false,
       },
       output: {
-        type: "object", properties: { messageID: { type: "string" } },
+        type: "object", properties: { messageID: { type: "string" }, resolved: { type: "boolean" } },
         required: ["messageID"], additionalProperties: false,
       },
     },

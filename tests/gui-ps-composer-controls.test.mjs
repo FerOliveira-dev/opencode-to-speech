@@ -78,7 +78,7 @@ function fixture(options = {}) {
       },
     },
   }
-  module.exports.installComposerControls(rt, dictate)
+  module.exports.installComposerControls(rt, dictate, options.reading)
   const render = (v = view()) => ({ nodes: slotSpec.render(v), memos: v.memos })
   return { rt, state, events, dictate, settings, render, route: (next) => { target = next }, bumpVersion: () => { version++ } }
 }
@@ -87,6 +87,52 @@ const buttonsOf = (nodes) => nodes.type === "row" ? nodes.children : [nodes].fil
 const byKey = (nodes, key) => buttonsOf(nodes).find((node) => node.key === key)
 const invalidations = (events) => events.filter((event) => event[0] === "add")
 const actions = (events) => events.filter((event) => ["toggle", "finish", "discard", "retry", "focus"].includes(event[0]))
+
+test("reading stop is directly beside the dictation microphone and invalidates the native toolbar", () => {
+  const calls = []
+  const player = { active: () => playing, stop: () => { playing = false; calls.push("stop") } }
+  let playing = false
+  const readings = {
+    state: { active: undefined, waiting: [] },
+    autoCancel: () => calls.push("cancel-live"),
+    clear: () => calls.push("clear"),
+  }
+  const { render, rt, events, state } = fixture({ reading: { player, readings } })
+  rt.refreshComposer()
+  assert.equal(byKey(render().nodes, "voice-stop-reading"), undefined)
+  const before = invalidations(events).length
+  playing = true
+  rt.refreshComposer()
+  assert.equal(invalidations(events).length, before + 1)
+  let buttons = buttonsOf(render().nodes)
+  assert.equal(buttons[0].key, "voice-stop-reading")
+  assert.equal(buttons[1].key, "voice-mic")
+  state.phase = "recording"
+  buttons = buttonsOf(render().nodes)
+  assert.equal(buttons[0].key, "voice-stop-reading")
+  assert.equal(buttons[1].key, "voice-mic")
+  buttons[0].onPress()
+  assert.deepEqual(calls, ["cancel-live", "clear", "stop"])
+  rt.refreshComposer()
+  assert.equal(byKey(render().nodes, "voice-stop-reading"), undefined)
+})
+
+test("idle reading speaker sits beside the microphone and reads the last response", () => {
+  let reads = 0
+  const reading = {
+    player: { active: () => false },
+    readings: { state: { active: undefined, waiting: [] } },
+    readLast: () => { reads++ },
+    canReadLast: () => true,
+  }
+  const { render } = fixture({ reading })
+  const buttons = buttonsOf(render().nodes)
+  assert.equal(buttons[0].key, "voice-read-last")
+  assert.equal(buttons[1].key, "voice-mic")
+  assert.equal(buttons[0].icon, "speaker")
+  buttons[0].onPress()
+  assert.equal(reads, 1)
+})
 
 test("the dictation controls are a composer.toolbar slot", () => {
   const { events } = fixture()

@@ -120,6 +120,22 @@ try {
   await rpc("hello")
   await wait("voice-mic")
   let nodes
+  // Playback state is deterministic here; the toolbar/cache and clicks are real.
+  if (scene === "draft") await tap("Simulate reading")
+  else await tap("voice-read-last")
+  await rpc("wait", { text: "Parar toda a leitura", timeout: 10 })
+  await tap("Next reading step")
+  nodes = await tree()
+  const mic = nodes.find(node => node.key === "voice-mic")
+  const stopReading = nodes.find(node => node.key === "voice-stop-reading")
+  assert.ok(stopReading, "intermediate steps must not lose the reading stop")
+  assert.ok(stopReading.rect[0] < mic.rect[0], "reading stop is left of the microphone")
+  assert.ok(Math.abs(stopReading.rect[1] - mic.rect[1]) < 2, "same toolbar row")
+  await rpc("snap", { path: `${dir}/reading-stop.png` })
+  await tap("voice-stop-reading")
+  nodes = await tree()
+  assert.equal(nodes.some(node => node.key === "voice-stop-reading" && !node.exiting), false)
+  assert.ok(nodes.some(node => node.key === "voice-read-last" && !node.exiting), "stop returns to a speaker")
   // Exercise the plugin's default chord in a fresh profile, without rebinding
   // any native shortcut or invoking Commands.Run to simulate keyboard input.
   // Include the physical key and unmodified base, as native keyboard input does:

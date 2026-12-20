@@ -47,6 +47,8 @@ export function createReadings(rt: Runtime, player: Player): Readings {
   const state: ReadingState = { active: undefined, waiting: [] }
   let paused = false
   let disposed = false
+  const resolving = new Set<Reading>()
+  const retry = new Set<Reading>()
 
   const queue = createSpeechQueue<Reading>({
     async run(entry, signal) {
@@ -79,17 +81,38 @@ export function createReadings(rt: Runtime, player: Player): Readings {
     const key = entry.source.sessionKey
     const separator = key.lastIndexOf("|")
     if (separator < 0 || entry.source.turnID) return
+    if (resolving.has(entry)) {
+      retry.add(entry)
+      return
+    }
+    resolving.add(entry)
     try {
       const result = await rt.rpc("assistantTurn", {
         sessionID: key.slice(separator + 1), messageID: entry.source.messageID,
       }, { server: key.slice(0, separator), timeout: 15 })
       if (disposed || !result?.messageID) return
       if (state.active !== entry && !state.waiting.includes(entry)) return
+      // Streaming text can precede persistence of the assistant message.
+      // Never permanently cache that fallback as the grouped footer's id.
+      if (result.resolved === false ||
+          (result.resolved !== true && result.messageID === entry.source.messageID)) return
       entry.source.turnID = result.messageID
       rt.refresh()
     } catch {
       // Keep exact-message matching if an older server lacks the turn lookup.
+    } finally {
+      resolving.delete(entry)
+      const again = retry.delete(entry)
+      if (again && !disposed && (state.active === entry || state.waiting.includes(entry))) {
+        void resolveTurn(entry)
+      }
     }
+  }
+
+  function resolvePendingTurns(): void {
+    if (disposed) return
+    if (state.active) void resolveTurn(state.active)
+    for (const entry of state.waiting) void resolveTurn(entry)
   }
 
   function cancelWhere(matches: (entry: Reading) => boolean): void {
@@ -179,6 +202,9 @@ export function createReadings(rt: Runtime, player: Player): Readings {
       if (event.type === "session.text.started") autoRead.textStarted(serverID, event.data)
       else if (event.type === "session.text.delta") autoRead.textDelta(serverID, event.data)
       else if (event.type === "session.text.ended") autoRead.textEnded(serverID, event.data)
+      // Later text/session updates can resolve a lookup that ran before the
+      // message was stored. Coalesce concurrent updates instead of losing them.
+      resolvePendingTurns()
     } catch (error) {
       rt.toastError(errorMessage(error))
     }
@@ -197,6 +223,7 @@ export function createReadings(rt: Runtime, player: Player): Readings {
     cancelWhere((entry) => entry.automatic && !open.has(entry.source.sessionKey))
     rt.refresh()
   })
+  listen(S.Sessions?.Changed, resolvePendingTurns)
 
   return {
     state,

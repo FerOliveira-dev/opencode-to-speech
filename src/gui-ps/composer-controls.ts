@@ -4,17 +4,29 @@
 // dictation changes state, since composer regions cache host inputs.
 import { ui, type Runtime } from "./core"
 import type { Dictation } from "./dictation"
+import type { Player } from "./player"
+import type { Readings } from "./reading"
+import { renderReadingControl } from "./reading-controls"
 
-export function installComposerControls(rt: Runtime, dictate: Dictation) {
+export function installComposerControls(rt: Runtime, dictate: Dictation, reading?: {
+  player: Player; readings: Readings; readLast?: () => void; canReadLast?: () => boolean
+}) {
   const S = rt.S
   const active = () => {
     rt.sig.Version()
     return rt.settings.enabled && !!dictate.target()
   }
   const ownTarget = () => !dictate.state.target || dictate.state.target === dictate.target()
+  const canStopReading = () => !!reading && (
+    reading.player.active() || !!reading.readings.state.active || reading.readings.state.waiting.length > 0
+  )
+  const canReadLast = () => rt.settings.enabled && (reading?.canReadLast?.() ?? true)
+  const readingControl = () => reading
+    ? renderReadingControl(reading.player, reading.readings, reading.readLast, canReadLast())
+    : null
 
   function controls() {
-    if (!active()) return []
+    if (!active()) return [readingControl()].filter(Boolean)
     const state = dictate.state
     const buttons = []
     const button = (key, props) => ui.iconButton({
@@ -94,6 +106,11 @@ export function installComposerControls(rt: Runtime, dictate: Dictation) {
         },
       }))
     }
+    if (reading) {
+      const control = readingControl()
+      // Keep reading on the left; dictation expands its actions to the right.
+      if (control) buttons.unshift(control)
+    }
     return buttons
   }
 
@@ -126,6 +143,8 @@ export function installComposerControls(rt: Runtime, dictate: Dictation) {
       state.progress,
       !!state.pending,
       ownTarget(),
+      canStopReading(),
+      canReadLast(),
     ].join("|")
     if (next === signature) return
     signature = next
