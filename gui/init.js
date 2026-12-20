@@ -69,7 +69,7 @@ var DEFAULT_SETTINGS = {
     rate: 1,
     volume: 90,
     autoSpeak: true,
-    autoSpeakShortcut: "ctrl+alt+a",
+    autoSpeakShortcut: "ctrl+alt+w",
     libraStyle: "light and cheerful",
     libraLanguage: "pt",
     libraPace: "fast",
@@ -112,7 +112,8 @@ function normalizeSettings(value) {
       rate: tts.rate ?? DEFAULT_SETTINGS.tts.rate,
       volume: numeric(tts.volume, 0, 100, DEFAULT_SETTINGS.tts.volume),
       autoSpeak: tts.autoSpeak ?? DEFAULT_SETTINGS.tts.autoSpeak,
-      autoSpeakShortcut: typeof tts.autoSpeakShortcut === "string" && /^(?:none|(?:(?:ctrl|mod|alt|shift)\+)+[a-z0-9])$/.test(tts.autoSpeakShortcut) ? tts.autoSpeakShortcut : DEFAULT_SETTINGS.tts.autoSpeakShortcut,
+      // Migrate the former default: Ctrl+Alt+A now reads the last response.
+      autoSpeakShortcut: typeof tts.autoSpeakShortcut === "string" && tts.autoSpeakShortcut !== "ctrl+alt+a" && /^(?:none|(?:(?:ctrl|mod|alt|shift)\+)+[a-z0-9])$/.test(tts.autoSpeakShortcut) ? tts.autoSpeakShortcut : DEFAULT_SETTINGS.tts.autoSpeakShortcut,
       libraStyle,
       libraLanguage: LIBRA_LANGUAGES.includes(tts.libraLanguage) ? tts.libraLanguage : DEFAULT_SETTINGS.tts.libraLanguage,
       libraPace,
@@ -2000,6 +2001,19 @@ function createReadings(rt, player) {
   };
 }
 
+// src/gui-ps/shortcut-tooltip.ts
+function shortcutIconButton(props, keys, onHover) {
+  const { help, keybind: _keybind, ...button } = props;
+  if (!keys || keys === "none") return ui.iconButton({ ...button, help });
+  return ui.tooltip({ key: `${props.key}-tooltip`, side: props.helpSide || "bottom" }, [
+    onHover ? ui.box({ key: `${props.key}-hover`, onHover }, [ui.iconButton(button)]) : ui.iconButton(button),
+    ui.row({ key: `${props.key}-tip`, align: "center", gap: 8 }, [
+      ui.text(help || props.label, { size: 12, noWrap: true }),
+      ui.keybind({ keys })
+    ])
+  ]);
+}
+
 // src/gui-ps/reading-controls.ts
 function canStop(player, readings) {
   return player.active() || !!readings.state.active || readings.state.waiting.length > 0;
@@ -2013,7 +2027,7 @@ function installReadingShortcut(rt, player, readings, readLast, title) {
   rt.ctx.AddCommand({
     id: "read-aloud",
     title,
-    bind: "ctrl+alt+w",
+    bind: "ctrl+alt+a",
     editable: true,
     enabled: () => {
       rt.sig.Version();
@@ -2025,34 +2039,36 @@ function installReadingShortcut(rt, player, readings, readLast, title) {
     }
   });
 }
-function renderReadingControl(player, readings, readLast, enabled = true) {
+function renderReadingControl(player, readings, readLast, enabled = true, command, shortcut = "ctrl+alt+a", onHover) {
   const stoppable = canStop(player, readings);
   if (!stoppable) {
     if (!readLast) return null;
-    return ui.iconButton({
+    return shortcutIconButton({
       key: "voice-read-last",
       icon: "speaker",
       label: "Ouvir \xFAltima resposta",
-      help: "Ouvir \xFAltima resposta (Ctrl+Alt+W)",
+      help: "Ouvir \xFAltima resposta",
+      keybind: command,
       variant: "ghost-muted",
       size: "small",
       disabled: !enabled,
       onPress: () => {
         if (enabled) readLast();
       }
-    });
+    }, shortcut, onHover);
   }
-  return ui.iconButton({
+  return shortcutIconButton({
     key: "voice-stop-reading",
     icon: "stop",
     label: "Parar toda a leitura",
-    help: "Parar toda a leitura (Ctrl+Alt+W)",
+    help: "Parar toda a leitura",
+    keybind: command,
     variant: "ghost-muted",
     size: "small",
     onPress: () => {
       stopReading(player, readings);
     }
-  });
+  }, shortcut, onHover);
 }
 
 // src/gui-ps/composer-controls.ts
@@ -2065,17 +2081,25 @@ function installComposerControls(rt, dictate, reading) {
   const ownTarget = () => !dictate.state.target || dictate.state.target === dictate.target();
   const canStopReading = () => !!reading && (reading.player.active() || !!reading.readings.state.active || reading.readings.state.waiting.length > 0);
   const canReadLast = () => rt.settings.enabled && (reading?.canReadLast?.() ?? true);
-  const readingControl = () => reading ? renderReadingControl(reading.player, reading.readings, reading.readLast, canReadLast()) : null;
+  const readingControl = () => reading ? renderReadingControl(
+    reading.player,
+    reading.readings,
+    reading.readLast,
+    canReadLast(),
+    `${rt.ctx.id}.read-aloud`,
+    S.Commands?.Keybind?.(`${rt.ctx.id}.read-aloud`) ?? "ctrl+alt+a",
+    () => rt.refreshComposer?.(true)
+  ) : null;
   function controls() {
     if (!active()) return [readingControl()].filter(Boolean);
     const state = dictate.state;
     const buttons = [];
-    const button = (key, props) => ui.iconButton({
+    const button = (key, props) => shortcutIconButton({
       key,
       size: "small",
       variant: "ghost-muted",
       ...props
-    });
+    }, props.keybind ? S.Commands?.Keybind?.(props.keybind) ?? "ctrl+alt+s" : void 0, () => rt.refreshComposer?.(true));
     if (state.phase === "recording") {
       buttons.push(button("voice-mic", {
         icon: "mic",
@@ -2101,7 +2125,8 @@ function installComposerControls(rt, dictate, reading) {
         buttons.push(button("voice-send", {
           icon: "arrow-up",
           label: "Transcrever e enviar",
-          help: "Transcrever e enviar mensagem (Ctrl+Alt+S)",
+          help: "Transcrever e enviar mensagem",
+          keybind: `${rt.ctx.id}.dictation-enter`,
           onPress: () => {
             void dictate.finish(true);
             S.Composer.Focus();
@@ -2139,7 +2164,8 @@ function installComposerControls(rt, dictate, reading) {
       buttons.push(button("voice-mic", {
         icon: "mic",
         label: "Ditar",
-        help: "Ditar (Ctrl+Alt+S)",
+        help: "Ditar",
+        keybind: `${rt.ctx.id}.dictation-enter`,
         onPress: () => {
           void dictate.toggle(false);
           S.Composer.Focus();
@@ -2167,7 +2193,7 @@ function installComposerControls(rt, dictate, reading) {
   });
   let signature = "";
   let bumps = 0;
-  rt.refreshComposer = () => {
+  rt.refreshComposer = (force = false) => {
     const state = dictate.state;
     const next = [
       rt.settings.enabled,
@@ -2179,8 +2205,9 @@ function installComposerControls(rt, dictate, reading) {
       canStopReading(),
       canReadLast()
     ].join("|");
-    if (next === signature) return;
+    if (next === signature && !force) return;
     signature = next;
+    if (force) rt.sig.Fire();
     slot.Refresh();
     const handle = rt.ctx.AddComposerPill({
       id: `composer-dictation-refresh-${++bumps}`,
@@ -2216,6 +2243,12 @@ var temperatureOptions = [
   { value: "1", label: "1" }
 ];
 var engineOptions = [{ value: "libra", label: "Libra TTS (local, offline)" }];
+function settingsSelect(props) {
+  const { w, ...selectProps } = props;
+  return ui.row({ key: `${props.key}-align`, maxW: w, shrink: true, align: "center", justify: "end" }, [
+    ui.select(selectProps)
+  ]);
+}
 var SETUP_COMMAND = "curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh | sh";
 function createSettingsPage(ctx, rt) {
   const S = rt.S;
@@ -2293,7 +2326,9 @@ function createSettingsPage(ctx, rt) {
     return ui.field({
       key: `field-${key}`,
       editor: field.editor,
-      w: 260,
+      w: "full",
+      shrink: true,
+      minW: 0,
       ...rest
     });
   }
@@ -2415,6 +2450,13 @@ function createSettingsPage(ctx, rt) {
       syncSelection();
       modelField.sync(modelValue(), true);
       const row = (id, title, description, control) => ui.settingsRow({ key: `row-${id}`, id, title, ...description ? { description } : {} }, control);
+      const textRow = (id, title, description, control) => ui.col({ key: `row-${id}`, w: "full", py: 20, gap: 8 }, [
+        ui.col({ key: `heading-${id}`, w: "full", gap: 4 }, [
+          ui.text(title, { key: `title-${id}`, size: 13, weight: 530, lineHeight: 16, tracking: -0.04, color: "text-base", wrap: true }),
+          ui.text(description, { key: `description-${id}`, size: 13, weight: 440, lineHeight: 18, tracking: -0.04, color: "text-weak", wrap: true })
+        ]),
+        control
+      ]);
       const rowsEnabled = [
         row(
           "enabled",
@@ -2465,13 +2507,13 @@ function createSettingsPage(ctx, rt) {
         voices.map((voice) => ({ value: voice.shortName, label: voice.shortName })),
         tts.voice
       );
-      const modelRow = stt.provider === "whisper" ? row("stt-model-whisper", "Whisper Large V3 Turbo Q5", "O plugin carrega o modelo ao iniciar e o mant\xE9m em mem\xF3ria entre transcri\xE7\xF5es.") : row(
+      const modelRow = stt.provider === "whisper" ? row("stt-model-whisper", "Whisper Large V3 Turbo Q5", "O plugin carrega o modelo ao iniciar e o mant\xE9m em mem\xF3ria entre transcri\xE7\xF5es.") : textRow(
         "stt-model",
         "Model",
         "Exact model id, or pick from the list.",
-        ui.col({ key: "model-stack", gap: 6 }, [
+        ui.col({ key: "model-stack", w: "full", gap: 6 }, [
           fieldNode("sttModel", modelValue(), { label: "STT model", force: true }),
-          ui.select({
+          settingsSelect({
             key: "stt-model-select",
             options: modelOptions,
             value: modelValue(),
@@ -2490,7 +2532,7 @@ function createSettingsPage(ctx, rt) {
           "stt-provider",
           "Provider",
           "Where audio is transcribed.",
-          ui.select({
+          settingsSelect({
             key: "stt-provider-select",
             options: providerOptions,
             value: stt.provider,
@@ -2504,7 +2546,7 @@ function createSettingsPage(ctx, rt) {
           "stt-language",
           "Language",
           "ISO 639-1 code, or auto-detect.",
-          ui.select({
+          settingsSelect({
             key: "stt-language-select",
             options: languageOptions,
             value: stt.language,
@@ -2513,7 +2555,7 @@ function createSettingsPage(ctx, rt) {
             w: 220
           })
         ),
-        row(
+        textRow(
           "stt-prompt",
           "Prompt",
           "Optional vocabulary/context hint for transcription; it is not a reliable punctuation or formatting instruction.",
@@ -2523,7 +2565,7 @@ function createSettingsPage(ctx, rt) {
           "stt-temperature",
           "Temperature",
           "Lower is more deterministic.",
-          ui.select({
+          settingsSelect({
             key: "stt-temperature-select",
             options: temperatureOptions,
             value: String(stt.temperature),
@@ -2535,13 +2577,13 @@ function createSettingsPage(ctx, rt) {
       ];
       if (stt.provider === "local") {
         rowsStt.push(
-          row(
+          textRow(
             "stt-local-url",
             "Local server URL",
             "OpenAI-compatible endpoint, e.g. http://localhost:8000 (faster-whisper-server, whisper.cpp).",
             fieldNode("localBaseUrl", stt.localBaseUrl, { label: "Local base URL", placeholder: "http://localhost:8000" })
           ),
-          row(
+          textRow(
             "stt-local-key",
             "Local API key",
             "Optional for local servers.",
@@ -2550,11 +2592,11 @@ function createSettingsPage(ctx, rt) {
         );
       }
       rowsStt.push(
-        row(
+        textRow(
           "stt-openrouter-key",
           "OpenRouter API key",
           stt.hasOpenrouterKey ? "Saved. Type a new key to replace it, or clear the field to remove." : "Saved in this plugin only. Or set OPENROUTER_API_KEY in the environment.",
-          ui.row({ key: "openrouter-row", gap: 8, align: "center" }, [
+          ui.row({ key: "openrouter-row", w: "full", gap: 8, align: "center" }, [
             fieldNode("openrouterApiKey", stt.openrouterApiKey, { label: "OpenRouter API key", placeholder: "sk-or-v1-\u2026", secure: true }),
             ...stt.hasOpenrouterKey ? [
               ui.button({
@@ -2569,11 +2611,11 @@ function createSettingsPage(ctx, rt) {
             ] : []
           ])
         ),
-        row(
+        textRow(
           "stt-groq-key",
           "Groq API key",
           stt.hasGroqKey ? "Saved. Type a new key to replace it, or clear the field to remove." : "Saved in this plugin only. Or set GROQ_API_KEY in the environment.",
-          ui.row({ key: "groq-row", gap: 8, align: "center" }, [
+          ui.row({ key: "groq-row", w: "full", gap: 8, align: "center" }, [
             fieldNode("groqApiKey", stt.groqApiKey, { label: "Groq API key", placeholder: "gsk_\u2026", secure: true }),
             ...stt.hasGroqKey ? [
               ui.button({
@@ -2628,7 +2670,7 @@ function createSettingsPage(ctx, rt) {
           "tts-engine",
           "Engine",
           "Selecione Kokoro para escolher uma voz local em portugu\xEAs brasileiro na lista abaixo.",
-          ui.select({
+          settingsSelect({
             key: "tts-engine-select",
             options: engineOptions,
             value: tts.engine,
@@ -2645,7 +2687,7 @@ function createSettingsPage(ctx, rt) {
             "tts-voice",
             "Voz",
             "Oito presets do Libra. Um \xFAnico modelo residente, com s\xEDntese offline e streaming.",
-            ui.select({
+            settingsSelect({
               key: "tts-voice-select",
               options: LIBRA_VOICES.map((voice) => ({ value: voice, label: voice[0].toUpperCase() + voice.slice(1) })),
               value: tts.voice,
@@ -2658,7 +2700,7 @@ function createSettingsPage(ctx, rt) {
             "tts-style",
             "Modo da voz",
             "Estilo pr\xF3prio do Libra, sem filtros no \xE1udio. Cada op\xE7\xE3o usa uma instru\xE7\xE3o treinada do modelo; as varia\xE7\xF5es mudam o timbre e a entrega.",
-            ui.select({
+            settingsSelect({
               key: "tts-style-select",
               options: styleOptions,
               value: tts.libraStyle,
@@ -2671,7 +2713,7 @@ function createSettingsPage(ctx, rt) {
             "tts-language-libra",
             "Idioma",
             "Portugu\xEAs mant\xE9m a normaliza\xE7\xE3o PT-BR. Auto usa a detec\xE7\xE3o do Libra; texto latino \xE9 tratado como ingl\xEAs.",
-            ui.select({
+            settingsSelect({
               key: "tts-language-select",
               options: LIBRA_LANGUAGES.map((value) => ({
                 value,
@@ -2687,7 +2729,7 @@ function createSettingsPage(ctx, rt) {
             "tts-pace",
             "Ritmo do Libra",
             "Slow ou fast exigem um estilo. N\xE3o \xE9 altera\xE7\xE3o de velocidade do player.",
-            ui.select({
+            settingsSelect({
               key: "tts-pace-select",
               options: [
                 { value: "", label: "Original" },
@@ -2701,7 +2743,7 @@ function createSettingsPage(ctx, rt) {
               w: 220
             })
           ),
-          row(
+          textRow(
             "tts-seed",
             "Seed",
             "Inteiro de 0 a 2147483647. Mesma seed, texto e par\xE2metros reproduzem a gera\xE7\xE3o.",
@@ -2711,7 +2753,7 @@ function createSettingsPage(ctx, rt) {
             "tts-temperature-libra",
             "Temperatura",
             "De 0,05 a 2,0. Padr\xE3o do modelo: 0,5.",
-            ui.select({
+            settingsSelect({
               key: "tts-temperature-select",
               options: withCurrent(
                 Array.from({ length: 40 }, (_, index) => {
@@ -2730,7 +2772,7 @@ function createSettingsPage(ctx, rt) {
             "tts-gap",
             "Intervalo entre frases",
             "Sil\xEAncio em segundos entre enunciados, de 0 a 10. Padr\xE3o: 0,3.",
-            ui.select({
+            settingsSelect({
               key: "tts-gap-select",
               options: withCurrent(
                 Array.from({ length: 101 }, (_, index) => {
@@ -2745,11 +2787,11 @@ function createSettingsPage(ctx, rt) {
               w: 220
             })
           ),
-          row(
+          textRow(
             "tts-sample-text",
             "Texto para testar",
             "At\xE9 2000 caracteres neste campo. A leitura autom\xE1tica continua usando o texto da resposta completa.",
-            fieldNode("libraSampleText", tts.libraSampleText, { label: "Texto de teste Libra", w: 320 })
+            fieldNode("libraSampleText", tts.libraSampleText, { label: "Texto de teste Libra" })
           )
         );
       }
@@ -2758,7 +2800,7 @@ function createSettingsPage(ctx, rt) {
           "tts-volume",
           "Volume",
           "Somente o plugin: 0% silencia e 100% mant\xE9m o \xE1udio original, sem amplifica\xE7\xE3o. N\xE3o altera o volume do computador.",
-          ui.select({
+          settingsSelect({
             key: "tts-volume-select",
             options: withCurrent(
               Array.from({ length: 21 }, (_, index) => ({ value: String(index * 5), label: `${index * 5}%` })),
@@ -2908,7 +2950,7 @@ module.exports = plugin.defineWindow((ctx) => {
   ctx.AddCommand({
     id: "toggle-autospeak",
     title: t("command.toggle-autospeak"),
-    bind: rt.settings.tts.autoSpeakShortcut || "ctrl+alt+a",
+    bind: rt.settings.tts.autoSpeakShortcut || "ctrl+alt+w",
     editable: true,
     enabled: () => rt.settings.enabled,
     run: () => {
@@ -3003,7 +3045,7 @@ module.exports = plugin.defineWindow((ctx) => {
       return view.Memo("voice-header", `${rt.sig.Version()}`, () => {
         const on = rt.settings.tts.autoSpeak;
         const label = on ? "Desligar leitura autom\xE1tica" : "Ligar leitura autom\xE1tica";
-        return ui.iconButton({
+        return shortcutIconButton({
           key: "voice-autospeak",
           icon: "icon-wave-audio",
           label,
@@ -3016,7 +3058,7 @@ module.exports = plugin.defineWindow((ctx) => {
           onPress: () => {
             void toggleAutoSpeak();
           }
-        });
+        }, S.Commands.Keybind(`${ctx.id}.toggle-autospeak`) ?? rt.settings.tts.autoSpeakShortcut, () => rt.refresh());
       });
     }
   });

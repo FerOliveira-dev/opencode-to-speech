@@ -115,7 +115,7 @@ export const DEFAULT_SETTINGS: VoiceSettings = {
     rate: 1,
     volume: 90,
     autoSpeak: true,
-    autoSpeakShortcut: "ctrl+alt+a",
+    autoSpeakShortcut: "ctrl+alt+w",
     libraStyle: "light and cheerful",
     libraLanguage: "pt",
     libraPace: "fast",
@@ -175,7 +175,8 @@ export function normalizeSettings(value: unknown): VoiceSettings {
       rate: tts.rate ?? DEFAULT_SETTINGS.tts.rate,
       volume: numeric(tts.volume, 0, 100, DEFAULT_SETTINGS.tts.volume),
       autoSpeak: tts.autoSpeak ?? DEFAULT_SETTINGS.tts.autoSpeak,
-      autoSpeakShortcut: typeof tts.autoSpeakShortcut === "string" && /^(?:none|(?:(?:ctrl|mod|alt|shift)\+)+[a-z0-9])$/.test(tts.autoSpeakShortcut) ? tts.autoSpeakShortcut : DEFAULT_SETTINGS.tts.autoSpeakShortcut,
+      // Migrate the former default: Ctrl+Alt+A now reads the last response.
+      autoSpeakShortcut: typeof tts.autoSpeakShortcut === "string" && tts.autoSpeakShortcut !== "ctrl+alt+a" && /^(?:none|(?:(?:ctrl|mod|alt|shift)\+)+[a-z0-9])$/.test(tts.autoSpeakShortcut) ? tts.autoSpeakShortcut : DEFAULT_SETTINGS.tts.autoSpeakShortcut,
       libraStyle,
       libraLanguage: LIBRA_LANGUAGES.includes(tts.libraLanguage as typeof LIBRA_LANGUAGES[number]) ? tts.libraLanguage! : DEFAULT_SETTINGS.tts.libraLanguage,
       libraPace,

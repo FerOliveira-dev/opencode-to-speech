@@ -120,6 +120,12 @@ try {
   await rpc("hello")
   await wait("voice-mic")
   let nodes
+  if (scene !== "draft") {
+    const read = (await tree()).find(node => node.key === "voice-read-last")
+    await input({ type: "move", x: read.rect[0] + 12, y: read.rect[1] + 12 })
+    await rpc("wait", { text: "CTRL", timeout: 5 })
+    await rpc("snap", { path: `${dir}/reading-shortcut-tooltip.png` })
+  }
   // Playback state is deterministic here; the toolbar/cache and clicks are real.
   if (scene === "draft") await tap("Simulate reading")
   else await tap("voice-read-last")
@@ -131,6 +137,12 @@ try {
   assert.ok(stopReading, "intermediate steps must not lose the reading stop")
   assert.ok(stopReading.rect[0] < mic.rect[0], "reading stop is left of the microphone")
   assert.ok(Math.abs(stopReading.rect[1] - mic.rect[1]) < 2, "same toolbar row")
+  await input({ type: "move", x: stopReading.rect[0] + 12, y: stopReading.rect[1] + 12 })
+  await rpc("wait", { text: "CTRL", timeout: 5 })
+  await rpc("snap", { path: `${dir}/stop-shortcut-tooltip.png` })
+  await input({ type: "move", x: mic.rect[0] + 12, y: mic.rect[1] + 12 })
+  await rpc("wait", { text: "CTRL", timeout: 5 })
+  await rpc("snap", { path: `${dir}/dictation-shortcut-tooltip.png` })
   await rpc("snap", { path: `${dir}/reading-stop.png` })
   await tap("voice-stop-reading")
   nodes = await tree()
@@ -138,12 +150,12 @@ try {
   assert.ok(nodes.some(node => node.key === "voice-read-last" && !node.exiting), "stop returns to a speaker")
   if (scene !== "draft") {
     await tap("prompt")
-    await input({ type: "key", name: "w", code: "KeyW", base: "w", ctrl: true, alt: true })
+    await input({ type: "key", name: "a", code: "KeyA", base: "a", ctrl: true, alt: true })
     await rpc("wait", { text: "Parar toda a leitura", timeout: 10 })
-    await input({ type: "key", name: "w", code: "KeyW", base: "w", ctrl: true, alt: true })
+    await input({ type: "key", name: "a", code: "KeyA", base: "a", ctrl: true, alt: true })
     nodes = await tree()
     assert.equal(nodes.some(node => node.key === "voice-stop-reading" && !node.exiting), false)
-    assert.equal(nodes.find(node => node.key === "prompt").text, "", "shortcut must not type w")
+    assert.equal(nodes.find(node => node.key === "prompt").text, "", "shortcut must not type a")
   }
   // Exercise the plugin's default chord in a fresh profile, without rebinding
   // any native shortcut or invoking Commands.Run to simulate keyboard input.

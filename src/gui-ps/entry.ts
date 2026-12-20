@@ -9,6 +9,7 @@ import { installDictationEnter } from "./dictation-enter"
 import { createPlayer } from "./player"
 import { createReadings, matchesReadingTurn } from "./reading"
 import { installReadingShortcut } from "./reading-controls"
+import { shortcutIconButton } from "./shortcut-tooltip"
 import { installComposerControls } from "./composer-controls"
 import { createSettingsPage } from "./settings-view"
 
@@ -119,7 +120,7 @@ module.exports = plugin.defineWindow((ctx) => {
   ctx.AddCommand({
     id: "toggle-autospeak",
     title: t("command.toggle-autospeak"),
-    bind: rt.settings.tts.autoSpeakShortcut || "ctrl+alt+a",
+    bind: rt.settings.tts.autoSpeakShortcut || "ctrl+alt+w",
     editable: true,
     enabled: () => rt.settings.enabled,
     run: () => {
@@ -221,7 +222,7 @@ module.exports = plugin.defineWindow((ctx) => {
       return view.Memo("voice-header", `${rt.sig.Version()}`, () => {
         const on = rt.settings.tts.autoSpeak
         const label = on ? "Desligar leitura automática" : "Ligar leitura automática"
-        return ui.iconButton({
+        return shortcutIconButton({
           key: "voice-autospeak",
           icon: "icon-wave-audio",
           label,
@@ -234,7 +235,7 @@ module.exports = plugin.defineWindow((ctx) => {
           onPress: () => {
             void toggleAutoSpeak()
           },
-        })
+        }, S.Commands.Keybind(`${ctx.id}.toggle-autospeak`) ?? rt.settings.tts.autoSpeakShortcut, () => rt.refresh())
       })
     },
   })

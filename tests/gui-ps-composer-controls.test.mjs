@@ -25,6 +25,10 @@ function ui() {
     iconButton(props) {
       return { type: "button", key: props.key, ...props }
     },
+    text: (text, props) => ({ type: "text", text, ...props }),
+    keybind: props => ({ type: "keybind", ...props }),
+    tooltip: (_props, children) => ({ ...children[0], tooltip: children[1] }),
+    box: (props, children) => ({ ...children[0], onTooltipHover: props.onHover }),
     row(props, ...children) {
       const flat = []
       for (const child of children) {
@@ -64,9 +68,10 @@ function fixture(options = {}) {
   const settings = { enabled: options.enabled ?? true }
   const rt = {
     settings,
-    sig: { Version: () => version },
+    sig: { Version: () => version, Fire: () => { version++ } },
     S: { Composer: { Focus: () => events.push(["focus"]) } },
     ctx: {
+      id: "voice",
       AddComposerPill(spec) {
         events.push(["add", spec.id])
         return { Withdraw() { events.push(["withdraw", spec.id]) } }
@@ -130,8 +135,19 @@ test("idle reading speaker sits beside the microphone and reads the last respons
   assert.equal(buttons[0].key, "voice-read-last")
   assert.equal(buttons[1].key, "voice-mic")
   assert.equal(buttons[0].icon, "speaker")
+  assert.equal(buttons[0].tooltip.children[1].keys, "ctrl+alt+a")
+  assert.equal(buttons[1].tooltip.children[1].keys, "ctrl+alt+s")
+  assert.equal(buttons[1].tooltip.children[0].text, "Ditar")
   buttons[0].onPress()
   assert.equal(reads, 1)
+})
+
+test("hover refreshes rich keycap tooltips even when toolbar state is unchanged", () => {
+  const { render, rt, events } = fixture()
+  rt.refreshComposer()
+  const before = invalidations(events).length
+  byKey(render().nodes, "voice-mic").onTooltipHover()
+  assert.equal(invalidations(events).length, before + 1)
 })
 
 test("the dictation controls are a composer.toolbar slot", () => {

@@ -7,6 +7,7 @@ import type { Dictation } from "./dictation"
 import type { Player } from "./player"
 import type { Readings } from "./reading"
 import { renderReadingControl } from "./reading-controls"
+import { shortcutIconButton } from "./shortcut-tooltip"
 
 export function installComposerControls(rt: Runtime, dictate: Dictation, reading?: {
   player: Player; readings: Readings; readLast?: () => void; canReadLast?: () => boolean
@@ -22,19 +23,20 @@ export function installComposerControls(rt: Runtime, dictate: Dictation, reading
   )
   const canReadLast = () => rt.settings.enabled && (reading?.canReadLast?.() ?? true)
   const readingControl = () => reading
-    ? renderReadingControl(reading.player, reading.readings, reading.readLast, canReadLast())
+    ? renderReadingControl(reading.player, reading.readings, reading.readLast, canReadLast(), `${rt.ctx.id}.read-aloud`,
+      S.Commands?.Keybind?.(`${rt.ctx.id}.read-aloud`) ?? "ctrl+alt+a", () => rt.refreshComposer?.(true))
     : null
 
   function controls() {
     if (!active()) return [readingControl()].filter(Boolean)
     const state = dictate.state
     const buttons = []
-    const button = (key, props) => ui.iconButton({
+    const button = (key, props) => shortcutIconButton({
       key,
       size: "small",
       variant: "ghost-muted",
       ...props,
-    })
+    }, props.keybind ? S.Commands?.Keybind?.(props.keybind) ?? "ctrl+alt+s" : undefined, () => rt.refreshComposer?.(true))
 
     if (state.phase === "recording") {
       buttons.push(button("voice-mic", {
@@ -61,7 +63,8 @@ export function installComposerControls(rt: Runtime, dictate: Dictation, reading
         buttons.push(button("voice-send", {
           icon: "arrow-up",
           label: "Transcrever e enviar",
-          help: "Transcrever e enviar mensagem (Ctrl+Alt+S)",
+          help: "Transcrever e enviar mensagem",
+          keybind: `${rt.ctx.id}.dictation-enter`,
           onPress: () => {
             void dictate.finish(true)
             S.Composer.Focus()
@@ -99,7 +102,8 @@ export function installComposerControls(rt: Runtime, dictate: Dictation, reading
       buttons.push(button("voice-mic", {
         icon: "mic",
         label: "Ditar",
-        help: "Ditar (Ctrl+Alt+S)",
+        help: "Ditar",
+        keybind: `${rt.ctx.id}.dictation-enter`,
         onPress: () => {
           void dictate.toggle(false)
           S.Composer.Focus()
@@ -134,7 +138,7 @@ export function installComposerControls(rt: Runtime, dictate: Dictation, reading
   // when the toolbar's own inputs change (not on audio level ticks).
   let signature = ""
   let bumps = 0
-  rt.refreshComposer = () => {
+  rt.refreshComposer = (force = false) => {
     const state = dictate.state
     const next = [
       rt.settings.enabled,
@@ -146,8 +150,11 @@ export function installComposerControls(rt: Runtime, dictate: Dictation, reading
       canStopReading(),
       canReadLast(),
     ].join("|")
-    if (next === signature) return
+    if (next === signature && !force) return
     signature = next
+    // Rich tooltips deposit their overlay content during render. A hover must
+    // rebuild this cached composer region even when the buttons did not change.
+    if (force) rt.sig.Fire()
     slot.Refresh()
     const handle = rt.ctx.AddComposerPill({
       id: `composer-dictation-refresh-${++bumps}`,

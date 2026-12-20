@@ -2,6 +2,13 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { LIBRA_STYLES, LIBRA_VOICES, LIBRA_LANGUAGES, normalizeSettings } from "../src/settings.ts"
 
+test("autospeak defaults to Ctrl+Alt+W and migrates its former Ctrl+Alt+A default", () => {
+  assert.equal(normalizeSettings(undefined).tts.autoSpeakShortcut, "ctrl+alt+w")
+  assert.equal(normalizeSettings({ tts: { autoSpeakShortcut: "ctrl+alt+a" } }).tts.autoSpeakShortcut, "ctrl+alt+w")
+  assert.equal(normalizeSettings({ tts: { autoSpeakShortcut: "ctrl+alt+b" } }).tts.autoSpeakShortcut, "ctrl+alt+b")
+  assert.equal(normalizeSettings({ tts: { autoSpeakShortcut: "none" } }).tts.autoSpeakShortcut, "none")
+})
+
 test("Libra keeps valid styles and defaults stale or invalid settings to the factory style", () => {
   for (const libraStyle of LIBRA_STYLES) {
     assert.equal(normalizeSettings({ tts: { libraStyle } }).tts.libraStyle, libraStyle)

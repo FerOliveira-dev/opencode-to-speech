@@ -33,6 +33,15 @@ const temperatureOptions = [
 
 const engineOptions = [{ value: "libra", label: "Libra TTS (local, offline)" }]
 
+// Size the control to its label, rather than reserving a fixed column that
+// squeezes descriptions into narrow lines. The settings row keeps it right-aligned.
+function settingsSelect(props: any) {
+  const { w, ...selectProps } = props
+  return ui.row({ key: `${props.key}-align`, maxW: w, shrink: true, align: "center", justify: "end" }, [
+    ui.select(selectProps),
+  ])
+}
+
 const SETUP_COMMAND = "curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh | sh"
 
 interface Field {
@@ -126,7 +135,9 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
     return ui.field({
       key: `field-${key}`,
       editor: field.editor,
-      w: 260,
+      w: "full",
+      shrink: true,
+      minW: 0,
       ...rest,
     })
   }
@@ -265,6 +276,14 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
 
       const row = (id: string, title: string, description: string | undefined, control?: any) =>
         ui.settingsRow({ key: `row-${id}`, id, title, ...(description ? { description } : {}) }, control)
+      const textRow = (id: string, title: string, description: string, control: any) =>
+        ui.col({ key: `row-${id}`, w: "full", py: 20, gap: 8 }, [
+          ui.col({ key: `heading-${id}`, w: "full", gap: 4 }, [
+            ui.text(title, { key: `title-${id}`, size: 13, weight: 530, lineHeight: 16, tracking: -0.04, color: "text-base", wrap: true }),
+            ui.text(description, { key: `description-${id}`, size: 13, weight: 440, lineHeight: 18, tracking: -0.04, color: "text-weak", wrap: true }),
+          ]),
+          control,
+        ])
 
       const rowsEnabled = [
         row(
@@ -323,13 +342,13 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
 
       const modelRow = stt.provider === "whisper"
         ? row("stt-model-whisper", "Whisper Large V3 Turbo Q5", "O plugin carrega o modelo ao iniciar e o mantém em memória entre transcrições.")
-        : row(
+        : textRow(
             "stt-model",
             "Model",
             "Exact model id, or pick from the list.",
-            ui.col({ key: "model-stack", gap: 6 }, [
+            ui.col({ key: "model-stack", w: "full", gap: 6 }, [
               fieldNode("sttModel", modelValue(), { label: "STT model", force: true }),
-              ui.select({
+              settingsSelect({
                 key: "stt-model-select",
                 options: modelOptions,
                 value: modelValue(),
@@ -349,7 +368,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
           "stt-provider",
           "Provider",
           "Where audio is transcribed.",
-          ui.select({
+          settingsSelect({
             key: "stt-provider-select",
             options: providerOptions,
             value: stt.provider,
@@ -363,7 +382,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
           "stt-language",
           "Language",
           "ISO 639-1 code, or auto-detect.",
-          ui.select({
+          settingsSelect({
             key: "stt-language-select",
             options: languageOptions,
             value: stt.language,
@@ -372,7 +391,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
             w: 220,
           }),
         ),
-        row(
+        textRow(
           "stt-prompt",
           "Prompt",
           "Optional vocabulary/context hint for transcription; it is not a reliable punctuation or formatting instruction.",
@@ -382,7 +401,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
           "stt-temperature",
           "Temperature",
           "Lower is more deterministic.",
-          ui.select({
+          settingsSelect({
             key: "stt-temperature-select",
             options: temperatureOptions,
             value: String(stt.temperature),
@@ -395,13 +414,13 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
 
       if (stt.provider === "local") {
         rowsStt.push(
-          row(
+          textRow(
             "stt-local-url",
             "Local server URL",
             "OpenAI-compatible endpoint, e.g. http://localhost:8000 (faster-whisper-server, whisper.cpp).",
             fieldNode("localBaseUrl", stt.localBaseUrl, { label: "Local base URL", placeholder: "http://localhost:8000" }),
           ),
-          row(
+          textRow(
             "stt-local-key",
             "Local API key",
             "Optional for local servers.",
@@ -411,13 +430,13 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
       }
 
       rowsStt.push(
-        row(
+        textRow(
           "stt-openrouter-key",
           "OpenRouter API key",
           stt.hasOpenrouterKey
             ? "Saved. Type a new key to replace it, or clear the field to remove."
             : "Saved in this plugin only. Or set OPENROUTER_API_KEY in the environment.",
-          ui.row({ key: "openrouter-row", gap: 8, align: "center" }, [
+          ui.row({ key: "openrouter-row", w: "full", gap: 8, align: "center" }, [
             fieldNode("openrouterApiKey", stt.openrouterApiKey, { label: "OpenRouter API key", placeholder: "sk-or-v1-…", secure: true }),
             ...(stt.hasOpenrouterKey
               ? [
@@ -434,13 +453,13 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
               : []),
           ]),
         ),
-        row(
+        textRow(
           "stt-groq-key",
           "Groq API key",
           stt.hasGroqKey
             ? "Saved. Type a new key to replace it, or clear the field to remove."
             : "Saved in this plugin only. Or set GROQ_API_KEY in the environment.",
-          ui.row({ key: "groq-row", gap: 8, align: "center" }, [
+          ui.row({ key: "groq-row", w: "full", gap: 8, align: "center" }, [
             fieldNode("groqApiKey", stt.groqApiKey, { label: "Groq API key", placeholder: "gsk_…", secure: true }),
             ...(stt.hasGroqKey
               ? [
@@ -498,7 +517,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
           "tts-engine",
           "Engine",
           "Selecione Kokoro para escolher uma voz local em português brasileiro na lista abaixo.",
-          ui.select({
+          settingsSelect({
             key: "tts-engine-select",
             options: engineOptions,
             value: tts.engine,
@@ -514,7 +533,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
             "tts-voice",
             "Voz",
             "Oito presets do Libra. Um único modelo residente, com síntese offline e streaming.",
-            ui.select({
+            settingsSelect({
               key: "tts-voice-select",
               options: LIBRA_VOICES.map((voice) => ({ value: voice, label: voice[0].toUpperCase() + voice.slice(1) })),
               value: tts.voice,
@@ -527,7 +546,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
             "tts-style",
             "Modo da voz",
             "Estilo próprio do Libra, sem filtros no áudio. Cada opção usa uma instrução treinada do modelo; as variações mudam o timbre e a entrega.",
-            ui.select({
+            settingsSelect({
               key: "tts-style-select",
               options: styleOptions,
               value: tts.libraStyle,
@@ -541,7 +560,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
             "tts-language-libra",
             "Idioma",
             "Português mantém a normalização PT-BR. Auto usa a detecção do Libra; texto latino é tratado como inglês.",
-            ui.select({
+            settingsSelect({
               key: "tts-language-select",
               options: LIBRA_LANGUAGES.map((value) => ({
                 value,
@@ -557,7 +576,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
             "tts-pace",
             "Ritmo do Libra",
             "Slow ou fast exigem um estilo. Não é alteração de velocidade do player.",
-            ui.select({
+            settingsSelect({
               key: "tts-pace-select",
               options: [
                 { value: "", label: "Original" },
@@ -571,7 +590,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
               w: 220,
             }),
           ),
-          row(
+          textRow(
             "tts-seed",
             "Seed",
             "Inteiro de 0 a 2147483647. Mesma seed, texto e parâmetros reproduzem a geração.",
@@ -581,7 +600,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
             "tts-temperature-libra",
             "Temperatura",
             "De 0,05 a 2,0. Padrão do modelo: 0,5.",
-            ui.select({
+            settingsSelect({
               key: "tts-temperature-select",
               options: withCurrent(
                 Array.from({ length: 40 }, (_, index) => {
@@ -600,7 +619,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
             "tts-gap",
             "Intervalo entre frases",
             "Silêncio em segundos entre enunciados, de 0 a 10. Padrão: 0,3.",
-            ui.select({
+            settingsSelect({
               key: "tts-gap-select",
               options: withCurrent(
                 Array.from({ length: 101 }, (_, index) => {
@@ -615,11 +634,11 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
               w: 220,
             }),
           ),
-          row(
+          textRow(
             "tts-sample-text",
             "Texto para testar",
             "Até 2000 caracteres neste campo. A leitura automática continua usando o texto da resposta completa.",
-            fieldNode("libraSampleText", tts.libraSampleText, { label: "Texto de teste Libra", w: 320 }),
+            fieldNode("libraSampleText", tts.libraSampleText, { label: "Texto de teste Libra" }),
           ),
         )
       }
@@ -628,7 +647,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
           "tts-volume",
           "Volume",
           "Somente o plugin: 0% silencia e 100% mantém o áudio original, sem amplificação. Não altera o volume do computador.",
-          ui.select({
+          settingsSelect({
             key: "tts-volume-select",
             options: withCurrent(
               Array.from({ length: 21 }, (_, index) => ({ value: String(index * 5), label: `${index * 5}%` })),

@@ -14,6 +14,9 @@ runInNewContext(bundle.outputFiles[0].text, {
   require: name => name === "@opencode/ui" ? {
     row: (props, children) => ({ ...props, children }),
     iconButton: props => props,
+    text: (text, props) => ({ text, ...props }),
+    keybind: props => props,
+    tooltip: (_props, children) => ({ ...children[0], tooltip: children[1] }),
   } : {},
 })
 const { renderReadingControl, installReadingShortcut } = module.exports
@@ -31,7 +34,7 @@ function fixture() {
     clear() { calls.push("clear"); this.state.active = undefined; this.state.waiting = [] },
   }
   const toggle = { key: "voice-autospeak" }
-  const render = (enabled = true) => [toggle, renderReadingControl(player, readings, () => calls.push("read-last"), enabled)].filter(Boolean)
+  const render = (enabled = true) => [toggle, renderReadingControl(player, readings, () => calls.push("read-last"), enabled, "voice.read-aloud")].filter(Boolean)
   return { calls, player, readings, render, toggle }
 }
 
@@ -41,6 +44,8 @@ test("idle speaker reads the last response", () => {
   assert.equal(render()[0], toggle)
   assert.equal(render()[1].icon, "speaker")
   assert.equal(render()[1].label, "Ouvir última resposta")
+  assert.equal(render()[1].tooltip.children[0].text, "Ouvir última resposta")
+  assert.equal(render()[1].tooltip.children[1].keys, "ctrl+alt+a")
   render()[1].onPress()
   assert.deepEqual(calls, ["read-last"])
 })
@@ -60,6 +65,7 @@ for (const phase of ["planning", "speaking", "paused", "error"]) {
     assert.equal(buttons[0].key, "voice-autospeak")
     assert.equal(buttons[1].key, "voice-stop-reading")
     assert.equal(buttons[1].icon, "stop")
+    assert.equal(buttons[1].tooltip.children[1].keys, "ctrl+alt+a")
     assert.notEqual(buttons[1].disabled, true)
     buttons[1].onPress()
     assert.deepEqual(calls, ["cancel-live", "clear", "stop"])
@@ -82,7 +88,7 @@ test("a paused queue alone still exposes stop", () => {
   assert.equal(render()[1].icon, "stop")
 })
 
-test("Ctrl+Alt+W reads the last response and stops on the next press, even in editable fields", () => {
+test("Ctrl+Alt+A reads the last response and stops on the next press, even in editable fields", () => {
   const { player, readings, calls } = fixture()
   let command
   const rt = {
@@ -95,7 +101,7 @@ test("Ctrl+Alt+W reads the last response and stops on the next press, even in ed
     calls.push("read-last")
     player.state.phase = "planning"
   }, "Ouvir última resposta")
-  assert.equal(command.bind, "ctrl+alt+w")
+  assert.equal(command.bind, "ctrl+alt+a")
   assert.equal(command.editable, true)
   assert.equal(command.enabled(), true)
   command.run()

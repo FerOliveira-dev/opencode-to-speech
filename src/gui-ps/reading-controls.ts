@@ -1,6 +1,7 @@
-import { ui, type Runtime } from "./core"
+import type { Runtime } from "./core"
 import type { Player } from "./player"
 import type { Readings } from "./reading"
+import { shortcutIconButton } from "./shortcut-tooltip"
 
 function canStop(player: Player, readings: Readings): boolean {
   return player.active() || !!readings.state.active || readings.state.waiting.length > 0
@@ -16,7 +17,7 @@ export function installReadingShortcut(rt: Runtime, player: Player, readings: Re
   rt.ctx.AddCommand({
     id: "read-aloud",
     title,
-    bind: "ctrl+alt+w",
+    bind: "ctrl+alt+a",
     editable: true,
     enabled: () => {
       rt.sig.Version()
@@ -31,32 +32,34 @@ export function installReadingShortcut(rt: Runtime, player: Player, readings: Re
 
 // This stop control follows playback/queue state, not a message footer's id.
 // It remains usable when streaming replaces the response's footer.
-export function renderReadingControl(player: Player, readings: Readings, readLast?: () => void, enabled = true) {
+export function renderReadingControl(player: Player, readings: Readings, readLast?: () => void, enabled = true, command?: string, shortcut = "ctrl+alt+a", onHover?: () => void) {
   const stoppable = canStop(player, readings)
   if (!stoppable) {
     if (!readLast) return null
-    return ui.iconButton({
+    return shortcutIconButton({
       key: "voice-read-last",
       icon: "speaker",
       label: "Ouvir última resposta",
-      help: "Ouvir última resposta (Ctrl+Alt+W)",
+      help: "Ouvir última resposta",
+      keybind: command,
       variant: "ghost-muted",
       size: "small",
       disabled: !enabled,
       onPress: () => {
         if (enabled) readLast()
       },
-    })
+    }, shortcut, onHover)
   }
-  return ui.iconButton({
+  return shortcutIconButton({
       key: "voice-stop-reading",
       icon: "stop",
       label: "Parar toda a leitura",
-      help: "Parar toda a leitura (Ctrl+Alt+W)",
+      help: "Parar toda a leitura",
+      keybind: command,
       variant: "ghost-muted",
       size: "small",
       onPress: () => {
         stopReading(player, readings)
       },
-    })
+    }, shortcut, onHover)
 }

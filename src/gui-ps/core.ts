@@ -14,7 +14,7 @@ export interface Runtime {
   sig: any
   settings: VoiceSettings
   refresh(): void
-  refreshComposer?(): void
+  refreshComposer?(force?: boolean): void
   rpc(method: string, input?: any, opts?: { timeout?: number; server?: string; directory?: string }): Promise<any>
   loadSettings(): Promise<void>
   saveSettings(next: VoiceSettings): Promise<boolean>
