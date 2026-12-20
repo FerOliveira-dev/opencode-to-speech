@@ -31,9 +31,9 @@ remove_plugin_spec() {
 
 # Resolve qual revisão do plugin instalar.
 # Com --opencode-version, usa a versão informada diretamente; sem ele,
-# lê a versão do OpenCode instalado. Versões anteriores a 2.6 usam a tag 2.0;
+# lê a versão do OpenCode instalado. Versões anteriores a 2.6 usam a branch 2.0;
 # 2.6 ou mais recentes usam a main. Sem detecção possível, usa a main.
-resolve_plugin_tag() {
+resolve_plugin_revision() {
   remote_url="https://github.com/FerOliveira-dev/opencode-to-speech.git"
   if [ -n "$OPENCODE_VERSION_ARG" ]; then
     oc_version=$(printf '%s\n' "$OPENCODE_VERSION_ARG" | grep -Eo '[0-9]+\.[0-9]+' | head -n 1)
@@ -62,16 +62,16 @@ resolve_plugin_tag() {
     say "OpenCode $oc_version é 2.6 ou mais recente; usando main ($EXPECTED_REVISION)."
     return 0
   fi
-  tag_rev=$(clean_env git ls-remote "$remote_url" refs/tags/2.0 | awk '$2 == "refs/tags/2.0" {print $1}')
-  if ! printf '%s\n' "$tag_rev" | grep -Eq '^([0-9a-f]{40}|[0-9a-f]{64})$'; then
+  branch_rev=$(clean_env git ls-remote "$remote_url" refs/heads/2.0 | awk '$2 == "refs/heads/2.0" {print $1}')
+  if ! printf '%s\n' "$branch_rev" | grep -Eq '^([0-9a-f]{40}|[0-9a-f]{64})$'; then
     if [ "$explicit" -eq 1 ]; then
-      fail "a tag 2.0 ainda não existe no repositório."
+      fail "a branch 2.0 ainda não existe no repositório."
     fi
-    say "A tag 2.0 ainda não existe no repositório; usando main."
+    say "A branch 2.0 ainda não existe no repositório; usando main."
   else
     PLUGIN_SPEC="$PLUGIN_BASE#2.0"
-    EXPECTED_REVISION="$tag_rev"
-    say "OpenCode $oc_version é anterior a 2.6; instalando a tag 2.0 ($tag_rev)."
+    EXPECTED_REVISION="$branch_rev"
+    say "OpenCode $oc_version é anterior a 2.6; instalando a branch 2.0 ($branch_rev)."
   fi
 }
 
@@ -82,7 +82,7 @@ Uso: curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-sp
 
 Instala o plugin pelo OpenCode (`opencode plugin add`) e prepara Node.js, Python, Libra e Whisper.
 --opencode-version informa a versão do OpenCode para escolher a revisão do plugin (ex.: 2.0 ou 2.6).
-Versões anteriores a 2.6 instalam a tag 2.0; 2.6 ou mais recentes usam a main. Sem ele, usa a versão detectada no OpenCode instalado.
+Versões anteriores a 2.6 instalam a branch 2.0; 2.6 ou mais recentes usam a main. Sem ele, usa a versão detectada no OpenCode instalado.
 Exemplo: curl -fsSL .../setup.sh | sh -s -- --opencode-version 2.6
 --bootstrap-only instala e valida Node.js e Python, sem baixar modelos.
 --destination isola modelos e runtimes de voz, preservando a instalação padrão.
@@ -258,7 +258,7 @@ if [ "$INSTALLED_PACKAGE" -eq 0 ]; then
   OPENCODE_BIN=$(command -v opencode 2>/dev/null || true)
   [ -n "$OPENCODE_BIN" ] || fail "OpenCode não foi encontrado no PATH."
   command -v git >/dev/null 2>&1 || fail "Git não encontrado; é necessário para preparar o runtime Libra."
-  resolve_plugin_tag || fail "não foi possível resolver a versão compatível do plugin."
+  resolve_plugin_revision || fail "não foi possível resolver a versão compatível do plugin."
   printf '%s\n' "$EXPECTED_REVISION" | grep -Eq '^([0-9a-f]{40}|[0-9a-f]{64})$' || fail "não foi possível resolver a revisão de $PLUGIN_SPEC."
   say "Instalando e atualizando o plugin pelo OpenCode ($PLUGIN_SPEC)."
   "$OPENCODE_BIN" plugin add "$PLUGIN_SPEC" || fail "o OpenCode não conseguiu instalar o plugin."

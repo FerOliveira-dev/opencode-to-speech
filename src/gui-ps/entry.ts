@@ -8,7 +8,7 @@ import { createDictation } from "./dictation"
 import { installDictationEnter } from "./dictation-enter"
 import { createPlayer } from "./player"
 import { createReadings, matchesReadingTurn } from "./reading"
-import { renderOverlay } from "./overlay"
+import { installComposerControls } from "./composer-controls"
 import { createSettingsPage } from "./settings-view"
 
 module.exports = plugin.defineWindow((ctx) => {
@@ -40,32 +40,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   task.spawn(() => rt.loadSettings())
 
-  // The window.overlay slot fills the window but does not pass its size; the
-  // bottom slot reports it. The overlay covers the client area below the
-  // 44-point title bar, so add it back to get the window height.
-  ctx.AddSlot({
-    id: "viewport",
-    at: "window.bottom",
-    order: -100,
-    render(_view: any, props: any) {
-      const width = Number(props && props.width) || 0
-      let height = Number(props && props.height) || 0
-      if (height > 0) height += 44
-      if (width > 0 && height > 0 && (rt.viewport.width !== width || rt.viewport.height !== height)) {
-        rt.viewport.width = width
-        rt.viewport.height = height
-        task.defer(() => rt.refresh())
-      }
-      return null
-    },
-  })
-
-  ctx.AddSlot({
-    id: "voice-overlay",
-    at: "window.overlay",
-    order: 1000,
-    render: renderOverlay(rt, dictate),
-  })
+  installComposerControls(rt, dictate)
 
   const connections: any[] = []
   const listen = (signal: any, callback: (...args: any[]) => void) => {
@@ -329,13 +304,6 @@ module.exports = plugin.defineWindow((ctx) => {
     description: t("settings.description"),
     icon: "icon-wave-audio",
     render: (view: any) => settingsPage.render(view),
-  })
-
-  ctx.AddSlot({
-    id: "watch",
-    at: "window.bottom",
-    order: -99,
-    render: () => null,
   })
 
   if (ctx.Disposing && typeof ctx.Disposing.Connect === "function") {

@@ -1,0 +1,139 @@
+// @ts-nocheck
+// Native dictation controls in the composer toolbar. The host owns the row's
+// layout, focus and invalidation; only the contribution needs refreshing when
+// dictation changes state, since composer regions cache host inputs.
+import { ui, type Runtime } from "./core"
+import type { Dictation } from "./dictation"
+
+export function installComposerControls(rt: Runtime, dictate: Dictation) {
+  const S = rt.S
+  const active = () => {
+    rt.sig.Version()
+    return rt.settings.enabled && !!dictate.target()
+  }
+  const ownTarget = () => !dictate.state.target || dictate.state.target === dictate.target()
+
+  function controls() {
+    if (!active()) return []
+    const state = dictate.state
+    const buttons = []
+    const button = (key, props) => ui.iconButton({
+      key,
+      size: "small",
+      variant: "ghost-muted",
+      ...props,
+    })
+
+    if (state.phase === "recording") {
+      buttons.push(button("voice-mic", {
+        icon: "mic",
+        label: "Cancelar gravação",
+        help: "Cancelar gravação",
+        pressed: true,
+        variant: "danger",
+        onPress: () => {
+          dictate.discard()
+          S.Composer.Focus()
+        },
+      }))
+      if (ownTarget()) {
+        buttons.push(button("voice-transcribe", {
+          icon: "check",
+          label: "Só transcrever",
+          help: "Só transcrever",
+          onPress: () => {
+            void dictate.finish(false)
+            S.Composer.Focus()
+          },
+        }))
+        buttons.push(button("voice-send", {
+          icon: "arrow-up",
+          label: "Transcrever e enviar",
+          help: "Transcrever e enviar mensagem (Ctrl+Alt+S)",
+          onPress: () => {
+            void dictate.finish(true)
+            S.Composer.Focus()
+          },
+        }))
+      }
+    } else if (state.phase === "error" && state.pending) {
+      buttons.push(button("voice-mic", {
+        icon: ownTarget() ? "retry" : "mic",
+        label: ownTarget() ? "Tentar novamente" : "Volte à conversa original",
+        help: ownTarget() ? "Tentar novamente" : "Volte à conversa original",
+        disabled: !ownTarget(),
+        onPress: () => {
+          if (ownTarget()) void dictate.retry()
+          S.Composer.Focus()
+        },
+      }))
+      buttons.push(button("voice-discard", {
+        icon: "close",
+        label: "Descartar áudio",
+        help: "Descartar áudio",
+        onPress: () => {
+          dictate.discard()
+          S.Composer.Focus()
+        },
+      }))
+    } else if (state.phase !== "idle" && state.phase !== "error") {
+      buttons.push(button("voice-mic", {
+        icon: "mic",
+        label: state.progress || "Preparando microfone…",
+        help: state.progress || "Preparando microfone…",
+        disabled: true,
+      }))
+    } else {
+      buttons.push(button("voice-mic", {
+        icon: "mic",
+        label: "Ditar",
+        help: "Ditar (Ctrl+Alt+S)",
+        onPress: () => {
+          void dictate.toggle(false)
+          S.Composer.Focus()
+        },
+      }))
+    }
+    return buttons
+  }
+
+  const slot = rt.ctx.AddSlot({
+    id: "composer-dictation",
+    at: "composer.toolbar",
+    order: 20,
+    render: (view: any) => {
+      const version = `${rt.sig.Version()}|${rt.settings.enabled}|${dictate.target()}|${dictate.state.phase}`
+      return view.Memo("voice-composer-toolbar", version, () => {
+        const buttons = controls()
+        if (!buttons.length) return null
+        return ui.row({ key: "voice-composer-row", gap: 2, h: 28, align: "center" }, buttons)
+      })
+    },
+  })
+  // The composer body region is cached on the host's composer/contribution
+  // epochs, not on a window plugin's signal version or Contribution.Refresh.
+  // Adding and withdrawing a hidden pill advances those epochs; it is removed
+  // synchronously before the next frame, so it never renders. Only do this
+  // when the toolbar's own inputs change (not on audio level ticks).
+  let signature = ""
+  let bumps = 0
+  rt.refreshComposer = () => {
+    const state = dictate.state
+    const next = [
+      rt.settings.enabled,
+      dictate.target(),
+      state.phase,
+      state.progress,
+      !!state.pending,
+      ownTarget(),
+    ].join("|")
+    if (next === signature) return
+    signature = next
+    slot.Refresh()
+    const handle = rt.ctx.AddComposerPill({
+      id: `composer-dictation-refresh-${++bumps}`,
+      show: () => null,
+    })
+    handle.Withdraw()
+  }
+}

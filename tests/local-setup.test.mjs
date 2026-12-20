@@ -63,6 +63,32 @@ test("root setup help documents the one-command bootstrap", () => {
   assert.match(result.stdout, /--bootstrap-only/)
 })
 
+test("setup selects branches by OpenCode version without requiring a 2.0 tag", () => {
+  const source = readFileSync("setup.sh", "utf8").split("\nMODE=")[0]
+  const revision = "a".repeat(40)
+  for (const [version, branch] of [["2.0", "2.0"], ["2.5", "2.0"], ["2.6", "main"], ["3.0", "main"]]) {
+    for (const explicit of [false, true]) {
+      const result = spawnSync("sh", ["-s"], {
+        encoding: "utf8",
+        input: `${source}
+OPENCODE_VERSION_ARG="${explicit ? version : ""}"
+mock_opencode() { printf '%s\\n' '${version}'; }
+OPENCODE_BIN=mock_opencode
+clean_env() {
+  [ "$1" = git ] && [ "$2" = ls-remote ] || exit 90
+  [ "$4" = "refs/heads/${branch}" ] || exit 91
+  printf '%s\\t%s\\n' '${revision}' "$4"
+}
+resolve_plugin_revision
+[ "$PLUGIN_SPEC" = "$PLUGIN_BASE#${branch}" ] || exit 92
+[ "$EXPECTED_REVISION" = "${revision}" ] || exit 93
+`,
+      })
+      assert.equal(result.status, 0, `${version}, explicit=${explicit}: ${result.stdout}${result.stderr}`)
+    }
+  }
+})
+
 test("root setup explicitly uses system certificates when installing Python", () => {
   const setup = readFileSync(new URL("../setup.sh", import.meta.url), "utf8")
   assert.ok(setup.includes('"$UV_BIN" --system-certs python install "$PYTHON_VERSION"'))

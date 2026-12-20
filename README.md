@@ -36,6 +36,15 @@ Libra creates an isolated Python environment and downloads about 1 GB of model f
 
 Files are stored in `~/.local/share/opencode/voice-models/`. Do not copy a `.venv` from another computer. The setup command prepares both components together: Libra for read-aloud and Whisper for local dictation.
 
+### Dictation shortcut (Desktop 2.6.6)
+
+Use **Ctrl+Alt+S** to start dictation in an empty composer, then press it again
+to transcribe and send. This is the plugin's default shortcut: no manual
+configuration is required.
+
+Plain **Enter** and **Ctrl+Enter** keep their native behavior. The plugin
+does not change your shortcut settings automatically.
+
 ### Network access required
 
 The bootstrap script comes from `raw.githubusercontent.com`; OpenCode obtains the plugin from GitHub and its JavaScript dependencies from the npm registry. Setup downloads Node.js from the official distribution, uv and its managed Python runtime, Python dependencies from PyPI, and on Ubuntu the PyTorch CUDA index. Model files and their pinned checksums come from the versioned [GitHub Release](https://github.com/FerOliveira-dev/opencode-to-speech/releases/tag/voice-models-v1). Model downloads and checksums do not use Hugging Face. GitHub assets redirect to `release-assets.githubusercontent.com`; access to that host must be tested on restricted networks. Do not bypass organizational network controls; ask your administrator to allow the required domains.

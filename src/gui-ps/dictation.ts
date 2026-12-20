@@ -52,6 +52,7 @@ export function createDictation(rt: Runtime): Dictation {
   let disposed = false
   let lastLevelFire = 0
   let ticker = 0
+  const lifetime = new AbortController()
 
   function target(): string {
     const routed = S.Sessions.Routed()
@@ -162,6 +163,10 @@ export function createDictation(rt: Runtime): Dictation {
     rt.hold(true)
     tick()
     rt.refresh()
+    // Adding native composer actions can rebuild the draft editor. Focus only
+    // after that frame, otherwise the new editor drops the earlier focus.
+    await task.wait()
+    if (!disposed && target() === key) S.Composer.Focus()
   }
 
   async function insertText(text: string): Promise<void> {
@@ -369,22 +374,30 @@ export function createDictation(rt: Runtime): Dictation {
         bytes = await handle.StopAsync()
       } catch (error) {
         if (disposed) return
-        state.phase = "idle"
-        state.progress = ""
+        resetIdle()
         rt.toastError(`O microfone foi interrompido: ${errorMessage(error)}`)
-        rt.refresh()
         return
       }
+      if (disposed) return
       if (!bytes || !bytes.length) {
-        state.phase = "idle"
-        state.progress = ""
+        resetIdle()
         state.error = "Gravação vazia"
         rt.toastError("Gravação vazia")
         rt.refresh()
         return
       }
+      let audioBase64: string
+      try {
+        audioBase64 = await bytesToBase64(bytes, lifetime.signal)
+      } catch (error) {
+        if (disposed) return
+        resetIdle()
+        rt.toastError(`Não foi possível preparar a gravação: ${errorMessage(error)}`)
+        return
+      }
+      if (disposed) return
       state.pending = {
-        audioBase64: bytesToBase64(bytes),
+        audioBase64,
         target: state.target,
         submit,
         transcript: undefined,
@@ -393,7 +406,7 @@ export function createDictation(rt: Runtime): Dictation {
       await transcribe()
       return
     }
-    if (state.phase === "error" && state.pending.transcript) {
+    if (state.phase === "error" && state.pending?.transcript) {
       state.phase = "transcribing"
       state.progress = "Enviando…"
       rt.refresh()
@@ -443,6 +456,7 @@ export function createDictation(rt: Runtime): Dictation {
 
   function dispose(): void {
     disposed = true
+    lifetime.abort()
     ticker++
     cancelCapture()
     rt.hold(false)

@@ -159,3 +159,20 @@ password as the first argument:
 ```powershell
 node --experimental-strip-types tests/e2e.mjs <service-password>
 ```
+# Native dictation UI
+
+Run `npm run test:gui-native` on Linux with OpenCode Desktop installed, or set
+`OPENCODE_NATIVE_BINARY` to its executable. `NATIVE_SCENE=draft` exercises a new
+chat; `NATIVE_SIZE=800x700` exercises a narrower window.
+
+This opens an isolated, offscreen instance of the actual native renderer with
+its own temporary configuration. It uses the real microphone, pointer input,
+composer and plugin VM. Transcription and prompt endpoints are deterministic
+fixtures: no message is sent to a real model. It checks recording, cancellation,
+text insertion, sending, retry, focus and native layout, and saves screenshots.
+The Enter command's guards are covered separately by `gui-ps-enter.test.mjs`;
+the native scene runner does not register the live application's keymap.
+
+Rebuild the installed desktop entry with `npm run build:gui`. The legacy
+`build:dist` target does not update `gui/init.js`.
+

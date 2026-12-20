@@ -1,5 +1,5 @@
 // @ts-nocheck
-// Bridge to OpenCode Desktop's plugin script runtime (contract 1.21).
+// Bridge to OpenCode Desktop's plugin script runtime (contract 1.22).
 // Desktop publishes @opencode/plugin and @opencode/ui inside its own VM, so
 // these modules have no local type declarations and are bundled as externals.
 
@@ -13,10 +13,8 @@ export interface Runtime {
   S: any
   sig: any
   settings: VoiceSettings
-  viewport: { width: number; height: number }
-  settingsOpenUntil: number
-  markSettingsVisible(): void
   refresh(): void
+  refreshComposer?(): void
   rpc(method: string, input?: any, opts?: { timeout?: number; server?: string; directory?: string }): Promise<any>
   loadSettings(): Promise<void>
   saveSettings(next: VoiceSettings): Promise<boolean>
@@ -48,13 +46,20 @@ export async function base64ToBytes(text: string, signal?: AbortSignal): Promise
   return bytes
 }
 
-export function bytesToBase64(bytes: Uint8Array): string {
-  let binary = ""
-  const chunk = 0x8000
+export async function bytesToBase64(bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
+  // Capture data can be many megabytes. Encoding the whole clip synchronously
+  // trips the native VM's 250 ms watchdog and takes the entire plugin down.
+  // Multiples of three let us encode independent blocks without interior padding.
+  signal?.throwIfAborted()
+  const blocks: string[] = []
+  const chunk = 3072
   for (let offset = 0; offset < bytes.length; offset += chunk) {
-    binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(offset, offset + chunk)) as any)
+    await task.wait()
+    signal?.throwIfAborted()
+    const binary = String.fromCharCode.apply(null, Array.from(bytes.subarray(offset, offset + chunk)) as any)
+    blocks.push(btoa(binary))
   }
-  return btoa(binary)
+  return blocks.join("")
 }
 
 export function errorMessage(error: unknown): string {
@@ -74,41 +79,25 @@ export function errorMessage(error: unknown): string {
 
 export function createRuntime(ctx: any): Runtime {
   const S = ctx.services
-  const sig = ctx.CreateSignal()
+  const signal = ctx.CreateSignal()
+  const sig = {
+    Version() {
+      return signal.Version()
+    },
+    Fire() {
+      signal.Fire()
+    },
+  }
   let saveChain: Promise<unknown> = Promise.resolve()
-  let settingsLoop = false
   const rt: Runtime = {
     ctx,
     S,
     sig,
     settings: defaults(),
-    viewport: { width: 0, height: 0 },
-    settingsOpenUntil: 0,
-    markSettingsVisible() {
-      // A settings page has no "left" event; a short heartbeat keeps the overlay
-      // hidden while the page is drawn and restores it once the visit ends.
-      rt.settingsOpenUntil = Date.now() + 600
-      if (settingsLoop) return
-      settingsLoop = true
-      try {
-        task.spawn(async () => {
-          try {
-            while (Date.now() < rt.settingsOpenUntil + 120) {
-              await task.wait(0.25)
-              if (Date.now() < rt.settingsOpenUntil) rt.refresh()
-            }
-          } finally {
-            settingsLoop = false
-            rt.refresh()
-          }
-        })
-      } catch {
-        settingsLoop = false
-      }
-    },
     refresh() {
       try {
         sig.Fire()
+        rt.refreshComposer?.()
       } catch {
         // A signal fired during teardown must not break handlers.
       }

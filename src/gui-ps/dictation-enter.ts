@@ -1,17 +1,24 @@
-// Enter starts dictation only in an empty composer; during recording it
-// finishes and sends. Otherwise the host keeps its normal Enter behavior.
+// Ctrl+Alt+S starts dictation in an empty composer, or finishes and sends.
+// Plain Enter and Ctrl+Enter remain entirely owned by the host.
 import type { Runtime } from "./core"
 import type { Dictation } from "./dictation"
 
 export function installDictationEnter(rt: Runtime, dictate: Dictation): void {
   const S = rt.S
-  function enabled(): boolean {
+  function available(): boolean {
     rt.sig.Version()
-    if (!rt.settings.enabled || !dictate.target()) return false
     try {
       if (!S.Composer.Active() || S.Composer.Delivery() == null) return false
       if (S.Composer.Composing() || S.Composer.Picker() || S.Dialog.AnyOpen()) return false
       if (!S.Composer.Focused()) return false
+      return true
+    } catch {
+      return false
+    }
+  }
+  function canDictate(): boolean {
+    if (!rt.settings.enabled || !dictate.target()) return false
+    try {
       if (dictate.state.phase === "recording") return dictate.state.target === dictate.target()
       if (dictate.state.phase !== "idle" || dictate.state.pending) return false
       // Newer hosts can check attachments as well. Contract 1.21 exposes only
@@ -25,13 +32,13 @@ export function installDictationEnter(rt: Runtime, dictate: Dictation): void {
   }
   rt.ctx.AddCommand({
     id: "dictation-enter",
-    title: "Iniciar ditado ou transcrever e enviar com Enter",
+    title: "Ctrl+Alt+S: iniciar ditado ou transcrever e enviar",
     section: "prompt",
-    bind: "enter",
+    bind: "ctrl+alt+s",
     editable: true,
-    enabled,
+    enabled: () => available() && canDictate(),
     run: () => {
-      if (!enabled()) return false
+      if (!available() || !canDictate()) return false
       if (dictate.state.phase === "recording") void dictate.finish(true)
       else void dictate.toggle(false)
     },

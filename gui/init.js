@@ -1,4 +1,7 @@
 "use strict";
+var __defProp = Object.defineProperty;
+var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 
 // src/settings.ts
 var LIBRA_STYLE_OPTIONS = [
@@ -141,13 +144,17 @@ async function base64ToBytes(text, signal) {
   }
   return bytes;
 }
-function bytesToBase64(bytes) {
-  let binary = "";
-  const chunk = 32768;
+async function bytesToBase64(bytes, signal) {
+  signal?.throwIfAborted();
+  const blocks = [];
+  const chunk = 3072;
   for (let offset = 0; offset < bytes.length; offset += chunk) {
-    binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(offset, offset + chunk)));
+    await task.wait();
+    signal?.throwIfAborted();
+    const binary = String.fromCharCode.apply(null, Array.from(bytes.subarray(offset, offset + chunk)));
+    blocks.push(btoa(binary));
   }
-  return btoa(binary);
+  return blocks.join("");
 }
 function errorMessage(error) {
   if (!error) return "Erro desconhecido";
@@ -165,39 +172,25 @@ function errorMessage(error) {
 }
 function createRuntime(ctx) {
   const S = ctx.services;
-  const sig = ctx.CreateSignal();
+  const signal = ctx.CreateSignal();
+  const sig = {
+    Version() {
+      return signal.Version();
+    },
+    Fire() {
+      signal.Fire();
+    }
+  };
   let saveChain = Promise.resolve();
-  let settingsLoop = false;
   const rt = {
     ctx,
     S,
     sig,
     settings: defaults(),
-    viewport: { width: 0, height: 0 },
-    settingsOpenUntil: 0,
-    markSettingsVisible() {
-      rt.settingsOpenUntil = Date.now() + 600;
-      if (settingsLoop) return;
-      settingsLoop = true;
-      try {
-        task.spawn(async () => {
-          try {
-            while (Date.now() < rt.settingsOpenUntil + 120) {
-              await task.wait(0.25);
-              if (Date.now() < rt.settingsOpenUntil) rt.refresh();
-            }
-          } finally {
-            settingsLoop = false;
-            rt.refresh();
-          }
-        });
-      } catch {
-        settingsLoop = false;
-      }
-    },
     refresh() {
       try {
         sig.Fire();
+        rt.refreshComposer?.();
       } catch {
       }
     },
@@ -290,6 +283,7 @@ function createDictation(rt) {
   let disposed = false;
   let lastLevelFire = 0;
   let ticker = 0;
+  const lifetime = new AbortController();
   function target() {
     const routed = S.Sessions.Routed();
     if (routed && routed.id) return `session:${routed.serverId || "local"}:${routed.id}`;
@@ -390,6 +384,8 @@ function createDictation(rt) {
     rt.hold(true);
     tick();
     rt.refresh();
+    await task.wait();
+    if (!disposed && target() === key) S.Composer.Focus();
   }
   async function insertText(text) {
     S.Composer.Focus();
@@ -583,22 +579,30 @@ function createDictation(rt) {
         bytes = await handle.StopAsync();
       } catch (error) {
         if (disposed) return;
-        state.phase = "idle";
-        state.progress = "";
+        resetIdle();
         rt.toastError(`O microfone foi interrompido: ${errorMessage(error)}`);
-        rt.refresh();
         return;
       }
+      if (disposed) return;
       if (!bytes || !bytes.length) {
-        state.phase = "idle";
-        state.progress = "";
+        resetIdle();
         state.error = "Grava\xE7\xE3o vazia";
         rt.toastError("Grava\xE7\xE3o vazia");
         rt.refresh();
         return;
       }
+      let audioBase64;
+      try {
+        audioBase64 = await bytesToBase64(bytes, lifetime.signal);
+      } catch (error) {
+        if (disposed) return;
+        resetIdle();
+        rt.toastError(`N\xE3o foi poss\xEDvel preparar a grava\xE7\xE3o: ${errorMessage(error)}`);
+        return;
+      }
+      if (disposed) return;
       state.pending = {
-        audioBase64: bytesToBase64(bytes),
+        audioBase64,
         target: state.target,
         submit,
         transcript: void 0,
@@ -607,7 +611,7 @@ function createDictation(rt) {
       await transcribe();
       return;
     }
-    if (state.phase === "error" && state.pending.transcript) {
+    if (state.phase === "error" && state.pending?.transcript) {
       state.phase = "transcribing";
       state.progress = "Enviando\u2026";
       rt.refresh();
@@ -653,6 +657,7 @@ function createDictation(rt) {
   }
   function dispose() {
     disposed = true;
+    lifetime.abort();
     ticker++;
     cancelCapture();
     rt.hold(false);
@@ -673,13 +678,20 @@ function createDictation(rt) {
 // src/gui-ps/dictation-enter.ts
 function installDictationEnter(rt, dictate) {
   const S = rt.S;
-  function enabled() {
+  function available() {
     rt.sig.Version();
-    if (!rt.settings.enabled || !dictate.target()) return false;
     try {
       if (!S.Composer.Active() || S.Composer.Delivery() == null) return false;
       if (S.Composer.Composing() || S.Composer.Picker() || S.Dialog.AnyOpen()) return false;
       if (!S.Composer.Focused()) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function canDictate() {
+    if (!rt.settings.enabled || !dictate.target()) return false;
+    try {
       if (dictate.state.phase === "recording") return dictate.state.target === dictate.target();
       if (dictate.state.phase !== "idle" || dictate.state.pending) return false;
       return typeof S.Composer.IsEmpty === "function" ? S.Composer.IsEmpty() : !S.Composer.Text().trim();
@@ -689,13 +701,13 @@ function installDictationEnter(rt, dictate) {
   }
   rt.ctx.AddCommand({
     id: "dictation-enter",
-    title: "Iniciar ditado ou transcrever e enviar com Enter",
+    title: "Ctrl+Alt+S: iniciar ditado ou transcrever e enviar",
     section: "prompt",
-    bind: "enter",
+    bind: "ctrl+alt+s",
     editable: true,
-    enabled,
+    enabled: () => available() && canDictate(),
     run: () => {
-      if (!enabled()) return false;
+      if (!available() || !canDictate()) return false;
       if (dictate.state.phase === "recording") void dictate.finish(true);
       else void dictate.toggle(false);
     }
@@ -1084,10 +1096,11 @@ var pt_BR_default = {
     error: "\xE9rror",
     success: "s\xE2ks\xE9s",
     failed: "f\xE9ild",
-    executei: "eze cu tei",
-    reexecutei: "re eze cu tei",
-    hexadecimal: "h\xE9quissa d\xEAcimal",
-    hexadecimais: "h\xE9quissa d\xEAcimais",
+    executei: "ez\xEAcut\xEAi",
+    execute: "ez\xEAcut\xEA",
+    reexecutei: "r\xEA-ez\xEAcut\xEAi",
+    hexadecimal: "\xE9ksa d\xEAssimal",
+    hexadecimais: "\xE9ksa d\xEAssimais",
     "ex.": "exemplo",
     "p.ex.": "por exemplo",
     "p. ex.": "por exemplo",
@@ -1557,11 +1570,13 @@ function createPlayer(rt) {
 
 // src/gui/speech-feed.ts
 var SpeechFeed = class {
-  waiting = [];
-  wake;
-  ended = false;
-  error;
-  cancelled = false;
+  constructor() {
+    __publicField(this, "waiting", []);
+    __publicField(this, "wake");
+    __publicField(this, "ended", false);
+    __publicField(this, "error");
+    __publicField(this, "cancelled", false);
+  }
   [Symbol.asyncIterator]() {
     return this;
   }
@@ -1599,6 +1614,16 @@ var SpeechFeed = class {
 // src/gui/auto-read.ts
 function createAutoRead(options) {
   const seen = /* @__PURE__ */ new Set();
+  const SUBAGENT_MARKS = 2e3;
+  const subagents = /* @__PURE__ */ new Set();
+  const markSubagent = (serverID, sessionID) => {
+    if (!serverID || !sessionID) return;
+    const key = `${serverID}
+${sessionID}`;
+    if (subagents.has(key)) return;
+    subagents.add(key);
+    if (subagents.size > SUBAGENT_MARKS) subagents.delete(subagents.values().next().value);
+  };
   const live = /* @__PURE__ */ new Map();
   let disposed = false;
   const keyOf = (serverID, text) => `${serverID}|${text.sessionID}|${text.assistantMessageID}:text:${text.ordinal}`;
@@ -1613,7 +1638,11 @@ function createAutoRead(options) {
     }
     live.clear();
   };
-  const sessionFor = (serverID, text) => options.sessions().find((item) => item.serverID === serverID && item.id === text.sessionID);
+  const sessionFor = (serverID, text) => {
+    if (subagents.has(`${serverID}
+${text.sessionID}`) || options.subagent?.(serverID, text.sessionID)) return void 0;
+    return options.sessions().find((item) => item.serverID === serverID && item.id === text.sessionID);
+  };
   function flush(serverID, key, final) {
     const state = live.get(key);
     const session = sessionFor(serverID, state.identity);
@@ -1640,6 +1669,7 @@ function createAutoRead(options) {
   }
   return {
     cancel,
+    markSubagent,
     sessionStopped(serverID, sessionID) {
       for (const [key, state] of live) {
         if (!key.startsWith(`${serverID}|${sessionID}|`)) continue;
@@ -1949,342 +1979,129 @@ function createReadings(rt, player) {
   };
 }
 
-// src/gui-ps/overlay.ts
-var announcedStatus = "";
-function announce(message, rt) {
-  if (!message) return;
-  try {
-    rt.S.App.Announce?.(message, "polite");
-  } catch {
-  }
-}
-var SLIDE_MS = 180;
-var STAGGER_MS = 40;
-var SLIDE_OFFSET = 16;
-var SLIDE_SCALE_FROM = 0.88;
-var slideStart = 0;
-var slideGen = 0;
-var lastPhaseSeen = "";
-var slideSkipMic = false;
-function springOut(t) {
-  if (t <= 0) return 0;
-  if (t >= 1) return 1;
-  const c1 = 1.5;
-  const u = t - 1;
-  return 1 + (c1 + 1) * u * u * u + c1 * u * u;
-}
-function slideProgress(startAt, now, index) {
-  if (!startAt) return 1;
-  return springOut((now - startAt - index * STAGGER_MS) / SLIDE_MS);
-}
-function beginSlide(rt) {
-  slideGen++;
-  const generation = slideGen;
-  if (typeof task === "undefined" || typeof task?.spawn !== "function") return 0;
-  try {
-    const startedAt = Date.now();
-    task.spawn(async () => {
-      while (generation === slideGen && Date.now() - startedAt < SLIDE_MS + STAGGER_MS * 2 + 80) {
-        await task.wait(0.016);
-        if (generation !== slideGen) return;
-        rt.refresh();
-      }
-      if (generation === slideGen) rt.refresh();
-    });
-    return startedAt;
-  } catch {
-    return 0;
-  }
-}
-function wrappedLines(text, width) {
-  if (!text) return 1;
-  const perLine = Math.max(16, Math.floor((width - 24) / 7.2));
-  let total = 0;
-  for (const line of text.split("\n")) {
-    const length = line.length;
-    total += Math.max(1, Math.ceil(length / perLine));
-  }
-  return Math.max(1, total);
-}
-function composerGeometry(rt, session) {
-  const width = rt.viewport.width || 1280;
-  const height = rt.viewport.height || 844;
-  let text = "";
-  try {
-    text = rt.S.Composer.Text() || "";
-  } catch {
-    text = "";
-  }
-  if (session) {
-    const composerWidth2 = Math.min(720, width - 32);
-    const composerX2 = (width - composerWidth2) / 2;
-    const composerTop2 = height - 109;
-    const composerHeight2 = 89 + (wrappedLines(text, composerWidth2) - 1) * 21;
-    return {
-      composerX: composerX2,
-      composerRight: composerX2 + composerWidth2,
-      composerTop: composerTop2 - (composerHeight2 - 89),
-      composerHeight: composerHeight2,
-      micX: width / 2 + 288,
-      micY: height - 56
-    };
-  }
-  const composerWidth = Math.min(880, width - 64);
-  const composerX = (width - composerWidth) / 2;
-  const composerTop = 0.2538 * height + 166.1;
-  const composerHeight = 89 + (wrappedLines(text, composerWidth) - 1) * 21;
-  return {
-    composerX,
-    composerRight: composerX + composerWidth,
-    composerTop,
-    composerHeight,
-    micX: composerX + composerWidth - 72,
-    micY: composerTop + composerHeight - 36
-  };
-}
-function composerVisible(rt) {
+// src/gui-ps/composer-controls.ts
+function installComposerControls(rt, dictate) {
   const S = rt.S;
-  const routed = S.Sessions.Routed();
-  const session = !!(routed && routed.id);
-  const tabs = S.Tabs.List();
-  const draft = tabs.some((tab) => tab.active && tab.kind === "draft");
-  let active = false;
-  let delivery = false;
-  try {
-    active = !!S.Composer.Active();
-    delivery = S.Composer.Delivery() != null;
-  } catch {
-    active = false;
-    delivery = false;
-  }
-  const settingsOpen = Date.now() < rt.settingsOpenUntil;
-  return {
-    visible: !settingsOpen && (session || draft) && active && delivery,
-    session,
-    key: `${settingsOpen ? 1 : 0}:${active ? 1 : 0}:${delivery ? 1 : 0}:${session ? 1 : 0}:${draft ? 1 : 0}`
+  const active = () => {
+    rt.sig.Version();
+    return rt.settings.enabled && !!dictate.target();
   };
-}
-function iconButton(rt, props) {
-  return ui.iconButton({
-    key: props.key,
-    icon: props.icon,
-    label: props.label,
-    help: props.label,
-    variant: props.variant || "ghost-muted",
-    size: "small",
-    disabled: !!props.disabled,
-    pressed: !!props.pressed,
-    onPress: props.onPress
-  });
-}
-function recordingButton(props) {
-  const level = props.level || 0;
-  const motion = props.motion;
-  const settled = !motion || motion.opacity >= 1 && motion.scaleMul >= 1 && !motion.offsetX;
-  return ui.box({
-    key: props.key,
-    role: "button",
-    label: props.label,
-    help: props.label,
-    w: 30,
-    h: 30,
-    radius: 15,
-    center: true,
-    focusable: !props.loading,
-    cursor: props.loading ? "default" : "pointer",
-    color: ui.hex(props.color),
-    disabled: !!props.loading,
-    fill: ui.hex(props.fill),
-    hover: ui.hex(props.hover || props.fill),
-    scale: (1 + level * 0.1) * (settled ? 1 : motion.scaleMul),
-    outline: ui.hex("#e5484d66"),
-    outlineWidth: level * 3,
-    ...settled ? {} : { opacity: motion.opacity, offset: { x: motion.offsetX } },
-    exit: props.key === "voice-mic" ? void 0 : "fade scale spring:0.12:0",
-    onPress: props.onPress
-  }, [
-    props.loading ? ui.loader({ key: "glyph", size: 14 }) : props.text ? ui.text(props.text, { key: "glyph", size: 14, color: ui.hex(props.color) }) : ui.icon(props.icon, { key: "glyph", size: props.key === "voice-mic" ? 18 : 16, color: ui.hex(props.color) })
-  ]);
-}
-function renderOverlay(rt, dictate) {
-  return (view) => {
-    const current = composerVisible(rt);
-    const phaseNow = dictate.state.phase;
-    let reducedMotion = false;
-    try {
-      reducedMotion = !!rt.S.App.ReducedMotion();
-    } catch {
-    }
-    if (phaseNow === "recording") {
-      if (lastPhaseSeen !== "recording" && !reducedMotion) {
-        slideSkipMic = lastPhaseSeen === "starting";
-        slideStart = beginSlide(rt);
-      }
-    } else {
-      slideSkipMic = false;
-      if (slideStart || lastPhaseSeen === "recording") {
-        slideStart = 0;
-        slideGen++;
-      }
-    }
-    lastPhaseSeen = phaseNow;
-    const version = `${rt.sig.Version()}|${rt.viewport.width}x${rt.viewport.height}|${current.key}`;
-    return view.Memo("voice-overlay", version, () => {
-      const nodes = [];
-      const { visible, session } = current;
-      const geometry = composerGeometry(rt, session);
-      const state = dictate.state;
-      if (visible) {
-        const buttons = [];
-        const recording = state.phase === "recording";
-        const busy = state.phase === "starting" || state.phase === "transcribing" || state.phase === "sending";
-        const working = (state.phase === "transcribing" || state.phase === "sending") && !!state.pending;
-        const pending = !!state.pending && state.phase === "error";
-        const entryMotion = (index) => {
-          if (!slideStart) return null;
-          const p = slideProgress(slideStart, Date.now(), index);
-          const opacity = Math.max(0, Math.min(1, p));
-          const scaleMul = SLIDE_SCALE_FROM + (1 - SLIDE_SCALE_FROM) * p;
-          const offsetX = (1 - p) * SLIDE_OFFSET;
-          if (opacity >= 1 && scaleMul >= 1 && !offsetX) return null;
-          return { opacity, scaleMul, offsetX };
-        };
-        if (pending) {
-          buttons.push(
-            iconButton(rt, {
-              key: "voice-retry",
-              icon: "check",
-              label: state.pending && state.pending.submit ? "Tentar e enviar" : "Tentar novamente",
-              variant: "ghost-muted",
-              onPress: () => void dictate.retry()
-            })
-          );
-          buttons.push(
-            iconButton(rt, {
-              key: "voice-discard",
-              icon: "close",
-              label: "Descartar \xE1udio salvo",
-              variant: "ghost-muted",
-              onPress: () => dictate.discard()
-            })
-          );
-        } else if (working) {
-          const submitAction = state.pending.submit;
-          buttons.push(
-            recordingButton({
-              key: submitAction ? "voice-send" : "voice-transcribe",
-              loading: true,
-              label: state.progress || (submitAction ? "Enviando\u2026" : "Transcrevendo\u2026"),
-              fill: submitAction ? "#2563eb" : "#ffffff",
-              color: submitAction ? "#ffffff" : "#151515",
-              hover: submitAction ? "#1d4ed8" : "#e6e6e6",
-              onPress: () => {
-              }
-            })
-          );
-        } else if (recording) {
-          buttons.push(
-            recordingButton({
-              key: "voice-mic",
-              icon: "voice-mic-original",
-              label: "Gravando. Clique para cancelar e descartar",
-              fill: "#c93740",
-              color: "#ffffff",
-              level: reducedMotion ? 0 : Math.max(0, Math.min(1, state.level || 0)),
-              motion: slideSkipMic ? null : entryMotion(0),
-              onPress: () => dictate.discard()
-            })
-          );
-          buttons.push(
-            recordingButton({
-              key: "voice-transcribe",
-              text: "\u2713",
-              label: "S\xF3 transcrever",
-              fill: "#ffffff",
-              color: "#151515",
-              hover: "#e6e6e6",
-              motion: entryMotion(1),
-              onPress: () => void dictate.finish(false)
-            })
-          );
-          buttons.push(
-            recordingButton({
-              key: "voice-send",
-              icon: "voice-send-original",
-              label: "Transcrever e enviar mensagem (Enter)",
-              fill: "#2563eb",
-              color: "#ffffff",
-              hover: "#1d4ed8",
-              motion: entryMotion(2),
-              onPress: () => void dictate.finish(true)
-            })
-          );
-        } else if (state.phase === "starting") {
-          buttons.push(
-            recordingButton({
-              key: "voice-mic",
-              loading: true,
-              label: state.progress || "Preparando microfone\u2026",
-              fill: "#c93740",
-              color: "#ffffff",
-              hover: "#b5313a",
-              onPress: () => {
-              }
-            })
-          );
-        } else {
-          buttons.push(
-            iconButton(rt, {
-              key: "voice-mic",
-              icon: "mic",
-              label: busy ? state.progress : "Ditar",
-              variant: busy ? "ghost-muted" : "ghost-muted",
-              disabled: busy || state.phase === "starting",
-              pressed: busy,
-              onPress: () => void dictate.toggle(false)
-            })
-          );
-        }
-        const gap = 4;
-        const count = buttons.length;
-        const large = recording || working || state.phase === "starting";
-        const buttonSize = large ? 30 : 28;
-        const groupWidth = count * buttonSize + (count - 1) * gap;
-        const groupX = geometry.composerRight - 44 - groupWidth;
-        const groupY = geometry.micY - (large ? 1 : 0);
-        let status = "";
-        if (state.phase === "starting") {
-          status = state.progress || "Preparando microfone\u2026";
-        } else if (busy) {
-          status = state.progress || "Transcrevendo\u2026";
-        } else if (pending) {
-          status = state.pending && state.pending.submit ? "Confira o chat" : "\xC1udio mantido";
-        }
-        if (status !== announcedStatus) {
-          announcedStatus = status;
-          announce(status, rt);
-        }
-        nodes.push(
-          ui.row(
-            {
-              key: "voice-controls",
-              layout: true,
-              pin: { left: groupX, top: groupY },
-              w: groupWidth,
-              h: buttonSize,
-              gap,
-              align: "center"
-            },
-            buttons
-          )
-        );
-      }
-      if (nodes.length === 0) return null;
-      return ui.box(
-        { key: "voice-root", pin: { left: 0, top: 0, right: 0, bottom: 0 }, w: "full", h: "full" },
-        nodes
-      );
+  const ownTarget = () => !dictate.state.target || dictate.state.target === dictate.target();
+  function controls() {
+    if (!active()) return [];
+    const state = dictate.state;
+    const buttons = [];
+    const button = (key, props) => ui.iconButton({
+      key,
+      size: "small",
+      variant: "ghost-muted",
+      ...props
     });
+    if (state.phase === "recording") {
+      buttons.push(button("voice-mic", {
+        icon: "mic",
+        label: "Cancelar grava\xE7\xE3o",
+        help: "Cancelar grava\xE7\xE3o",
+        pressed: true,
+        variant: "danger",
+        onPress: () => {
+          dictate.discard();
+          S.Composer.Focus();
+        }
+      }));
+      if (ownTarget()) {
+        buttons.push(button("voice-transcribe", {
+          icon: "check",
+          label: "S\xF3 transcrever",
+          help: "S\xF3 transcrever",
+          onPress: () => {
+            void dictate.finish(false);
+            S.Composer.Focus();
+          }
+        }));
+        buttons.push(button("voice-send", {
+          icon: "arrow-up",
+          label: "Transcrever e enviar",
+          help: "Transcrever e enviar mensagem (Ctrl+Alt+S)",
+          onPress: () => {
+            void dictate.finish(true);
+            S.Composer.Focus();
+          }
+        }));
+      }
+    } else if (state.phase === "error" && state.pending) {
+      buttons.push(button("voice-mic", {
+        icon: ownTarget() ? "retry" : "mic",
+        label: ownTarget() ? "Tentar novamente" : "Volte \xE0 conversa original",
+        help: ownTarget() ? "Tentar novamente" : "Volte \xE0 conversa original",
+        disabled: !ownTarget(),
+        onPress: () => {
+          if (ownTarget()) void dictate.retry();
+          S.Composer.Focus();
+        }
+      }));
+      buttons.push(button("voice-discard", {
+        icon: "close",
+        label: "Descartar \xE1udio",
+        help: "Descartar \xE1udio",
+        onPress: () => {
+          dictate.discard();
+          S.Composer.Focus();
+        }
+      }));
+    } else if (state.phase !== "idle" && state.phase !== "error") {
+      buttons.push(button("voice-mic", {
+        icon: "mic",
+        label: state.progress || "Preparando microfone\u2026",
+        help: state.progress || "Preparando microfone\u2026",
+        disabled: true
+      }));
+    } else {
+      buttons.push(button("voice-mic", {
+        icon: "mic",
+        label: "Ditar",
+        help: "Ditar (Ctrl+Alt+S)",
+        onPress: () => {
+          void dictate.toggle(false);
+          S.Composer.Focus();
+        }
+      }));
+    }
+    return buttons;
+  }
+  const slot = rt.ctx.AddSlot({
+    id: "composer-dictation",
+    at: "composer.toolbar",
+    order: 20,
+    render: (view) => {
+      const version = `${rt.sig.Version()}|${rt.settings.enabled}|${dictate.target()}|${dictate.state.phase}`;
+      return view.Memo("voice-composer-toolbar", version, () => {
+        const buttons = controls();
+        if (!buttons.length) return null;
+        return ui.row({ key: "voice-composer-row", gap: 2, h: 28, align: "center" }, buttons);
+      });
+    }
+  });
+  let signature = "";
+  let bumps = 0;
+  rt.refreshComposer = () => {
+    const state = dictate.state;
+    const next = [
+      rt.settings.enabled,
+      dictate.target(),
+      state.phase,
+      state.progress,
+      !!state.pending,
+      ownTarget()
+    ].join("|");
+    if (next === signature) return;
+    signature = next;
+    slot.Refresh();
+    const handle = rt.ctx.AddComposerPill({
+      id: `composer-dictation-refresh-${++bumps}`,
+      show: () => null
+    });
+    handle.Withdraw();
   };
 }
 
@@ -2503,7 +2320,6 @@ function createSettingsPage(ctx, rt) {
     stopMicTest();
   }
   function render(view) {
-    rt.markSettingsVisible();
     const micWidth = Math.max(0, Math.min(100, Math.round(state.micLevel * 400)));
     const setupKey = state.setup ? `${state.setup.supported ? 1 : 0}${state.setup.libraReady ? 1 : 0}${state.setup.whisperReady ? 1 : 0}` : "?";
     const editorsKey = Array.from(fields.values()).map((field) => field.editor.Version()).join(",");
@@ -2935,28 +2751,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   };
   task.spawn(() => rt.loadSettings());
-  ctx.AddSlot({
-    id: "viewport",
-    at: "window.bottom",
-    order: -100,
-    render(_view, props) {
-      const width = Number(props && props.width) || 0;
-      let height = Number(props && props.height) || 0;
-      if (height > 0) height += 44;
-      if (width > 0 && height > 0 && (rt.viewport.width !== width || rt.viewport.height !== height)) {
-        rt.viewport.width = width;
-        rt.viewport.height = height;
-        task.defer(() => rt.refresh());
-      }
-      return null;
-    }
-  });
-  ctx.AddSlot({
-    id: "voice-overlay",
-    at: "window.overlay",
-    order: 1e3,
-    render: renderOverlay(rt, dictate)
-  });
+  installComposerControls(rt, dictate);
   const connections = [];
   const listen = (signal, callback) => {
     try {
@@ -3193,12 +2988,6 @@ module.exports = plugin.defineWindow((ctx) => {
     description: t("settings.description"),
     icon: "icon-wave-audio",
     render: (view) => settingsPage.render(view)
-  });
-  ctx.AddSlot({
-    id: "watch",
-    at: "window.bottom",
-    order: -99,
-    render: () => null
   });
   if (ctx.Disposing && typeof ctx.Disposing.Connect === "function") {
     ctx.Disposing.Connect(() => {

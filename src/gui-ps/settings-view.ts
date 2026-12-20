@@ -249,7 +249,6 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
   }
 
   function render(view: any) {
-    rt.markSettingsVisible()
     const micWidth = Math.max(0, Math.min(100, Math.round(state.micLevel * 400)))
     const setupKey = state.setup
       ? `${state.setup.supported ? 1 : 0}${state.setup.libraReady ? 1 : 0}${state.setup.whisperReady ? 1 : 0}`

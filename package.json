@@ -50,6 +50,8 @@
     "test:auto-read": "node --test tests/auto-read.test.mjs",
     "test:speech-queue": "node --test tests/speech-queue.test.mjs",
     "build:dist": "vite build",
+    "build:gui": "esbuild src/gui-ps/entry.ts --bundle --format=cjs --target=es2021 --external:@opencode/* --external:@rune/* --outfile=gui/init.js",
+    "test:gui-native": "node tests/gui-ps-native.mjs",
     "watch:dist": "vite build --watch",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test --test-concurrency=1 tests/*.test.mjs",
