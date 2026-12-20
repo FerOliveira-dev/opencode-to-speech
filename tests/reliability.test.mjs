@@ -183,6 +183,22 @@ test("transient failures retry at most three times without losing the recording"
   assert.deepEqual(current.texts, [])
 })
 
+test("server-managed retries are not multiplied and completed dictation segments are retained", async () => {
+  const current = draft()
+  current.texts = ["already transcribed"]
+  const calls = []
+  await assert.rejects(transcribeDraft(current, segments, {
+    retry: false,
+    save: async () => {},
+    transcribe: async (audio) => { calls.push(audio[0]); throw new Error("Whisper local: HTTP 503") },
+    progress() {},
+    wait: async () => { assert.fail("server already exhausted its retries") },
+  }, new AbortController().signal), /503/)
+  assert.deepEqual(calls, [1])
+  assert.deepEqual(current.texts, ["already transcribed"])
+  assert.equal(await current.raw.text(), "original")
+})
+
 test("cannot send audio before a durable backup and never retries permanent validation errors", async () => {
   let calls = 0
   const dependencies = {

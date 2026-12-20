@@ -7,6 +7,7 @@ interface JobDependencies {
   transcribe(audio: Uint8Array, signal: AbortSignal): Promise<string>
   progress(completed: number, total: number, attempt: number): void
   wait(milliseconds: number, signal: AbortSignal): Promise<void>
+  retry?: boolean
 }
 
 export const waitForRetry = (milliseconds: number, signal: AbortSignal): Promise<void> =>
@@ -27,7 +28,8 @@ export async function transcribeDraft(
   for (let index = draft.texts.length; index < segments.length; index++) {
     signal.throwIfAborted()
     let text = ""
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    const attempts = dependencies.retry === false ? 1 : 3
+    for (let attempt = 1; attempt <= attempts; attempt++) {
       signal.throwIfAborted()
       dependencies.progress(index, segments.length, attempt)
       try {
@@ -38,7 +40,7 @@ export async function transcribeDraft(
         const message = errorMessage(error)
         if (message.includes("audio_no_voice")) break
         const transient = /HTTP (408|429|5\d\d)|timed?\s?out|timeout|fetch failed|failed to fetch|network|connection|conexão/i.test(message)
-        if (!transient || attempt === 3) throw error
+        if (!transient || attempt === attempts) throw error
         await dependencies.wait(attempt * 1500, signal)
       }
     }

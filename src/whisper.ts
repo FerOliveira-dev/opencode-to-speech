@@ -14,7 +14,13 @@ const root = join(homedir(), ".local/share/opencode/voice-models/whisper-cpp")
 const endpoint = "/v1/audio/transcriptions"
 
 const workerKey = Symbol.for("opencode-to-speech.whisper-worker.v2")
-const shared = globalThis as typeof globalThis & { [workerKey]?: ReturnType<typeof start> }
+const shutdownKey = Symbol.for("opencode-to-speech.whisper-shutdown")
+const shared = globalThis as typeof globalThis & {
+  [workerKey]?: ReturnType<typeof start>
+  [shutdownKey]?: AbortController
+}
+shared[shutdownKey] ??= new AbortController()
+const RETRY_DELAYS_MS = [250, 500, 1000]
 
 async function localPort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -50,7 +56,7 @@ async function start() {
   child.stderr.resume()
   const lifetime = new AbortController()
   const closed = new Promise<void>((resolve) => {
-    child.once("error", () => lifetime.abort(new Error("Não foi possível iniciar o Whisper local. Execute o setup novamente.")))
+    child.once("error", (error) => lifetime.abort(new Error("Não foi possível iniciar o Whisper local. Execute o setup novamente.", { cause: error })))
     child.once("close", () => {
       lifetime.abort(new Error("O Whisper local encerrou. Verifique a instalação e os pesos do modelo."))
       try { rmSync(directory, { recursive: true, force: true }) } catch { /* The worker has already exited. */ }
@@ -104,6 +110,8 @@ export async function warmWhisper(): Promise<void> {
 }
 
 export async function stopWhisper(): Promise<void> {
+  shared[shutdownKey]!.abort(new Error("Ditado interrompido ao encerrar o Whisper local."))
+  shared[shutdownKey] = new AbortController()
   const pending = shared[workerKey]
   if (!pending) return
   const current = await pending.catch(() => undefined)
@@ -114,10 +122,10 @@ export async function stopWhisper(): Promise<void> {
 
 export async function transcribeWhisper(audio: Buffer, settings: SttSettings, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted()
-  const current = await worker()
-  await current.ready
-  const requestSignal = AbortSignal.any([current.lifetime.signal, AbortSignal.timeout(43_000), ...(signal ? [signal] : [])])
-  requestSignal.throwIfAborted()
+  // Keep the complete retry sequence inside the desktop's 180-second RPC limit.
+  const operationSignal = AbortSignal.any([
+    shared[shutdownKey]!.signal, AbortSignal.timeout(165_000), ...(signal ? [signal] : []),
+  ])
   const boundary = `voice-${randomUUID()}`
   const fields = [["language", settings.language.trim() || "auto"]]
   if (settings.prompt.trim()) fields.push(["prompt", settings.prompt.trim()])
@@ -128,9 +136,54 @@ export async function transcribeWhisper(audio: Buffer, settings: SttSettings, si
     audio,
     Buffer.from(`\r\n--${boundary}--\r\n`),
   ])
-  const result = await call(current.address, current.prefix + endpoint, requestSignal, body, `multipart/form-data; boundary=${boundary}`)
-  if (result.status !== 200) throw new Error(`Whisper local: HTTP ${result.status} ao transcrever.`)
-  const payload = JSON.parse(result.text) as { text?: unknown }
-  if (typeof payload.text !== "string") throw new Error("O Whisper local devolveu uma transcrição inválida.")
-  return payload.text.trim()
+  for (let attempt = 0; ; attempt++) {
+    operationSignal.throwIfAborted()
+    let current: Awaited<ReturnType<typeof start>> | undefined
+    let retryable = false
+    let restart = true
+    try {
+      current = await untilAborted(worker(), operationSignal)
+      retryable = true
+      await untilAborted(current.ready, operationSignal)
+      const requestSignal = AbortSignal.any([current.lifetime.signal, AbortSignal.timeout(43_000), operationSignal])
+      requestSignal.throwIfAborted()
+      const result = await call(current.address, current.prefix + endpoint, requestSignal, body, `multipart/form-data; boundary=${boundary}`)
+      restart = false
+      retryable = result.status === 408 || result.status === 429 || result.status >= 500
+      if (result.status !== 200) throw new Error(`Whisper local: HTTP ${result.status} ao transcrever.`)
+      const payload = JSON.parse(result.text) as { text?: unknown } | null
+      if (typeof payload?.text !== "string") throw new Error("O Whisper local devolveu uma transcrição inválida.")
+      return payload.text.trim()
+    } catch (error) {
+      // A lost/timed-out worker must be reaped before resending the same audio.
+      // Do not stop a healthy worker for an HTTP rejection or a bad transcript.
+      if (current && restart) {
+        current.child.kill("SIGKILL")
+        await current.closed
+      }
+      operationSignal.throwIfAborted()
+      const code = (error as { cause?: { code?: string } } | null)?.cause?.code
+      const setupError = code && ["ENOENT", "EACCES", "ENOEXEC", "ENOTDIR"].includes(code)
+      if (!retryable || setupError || attempt >= RETRY_DELAYS_MS.length) throw error
+      await delay(RETRY_DELAYS_MS[attempt]!, undefined, { signal: operationSignal }).catch((error) => {
+        throw operationSignal.reason ?? error
+      })
+    }
+  }
+}
+
+/** Waiting for model startup must remain cancellable as well as HTTP inference. */
+function untilAborted<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      signal.removeEventListener("abort", abort)
+      reject(signal.reason)
+    }
+    signal.addEventListener("abort", abort, { once: true })
+    void pending.then(
+      (value) => { signal.removeEventListener("abort", abort); resolve(value) },
+      (error) => { signal.removeEventListener("abort", abort); reject(error) },
+    )
+    if (signal.aborted) abort()
+  })
 }

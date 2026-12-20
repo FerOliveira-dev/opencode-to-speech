@@ -12,6 +12,7 @@ interface PocketOptions {
   script?: string
   timeoutMs?: number
   idleTimeoutMs?: number
+  retryDelaysMs?: readonly number[]
   style?: string
   voice?: string
   lang?: string
@@ -47,6 +48,12 @@ interface Worker {
   pending?: Generation
   idle?: ReturnType<typeof setTimeout>
   stderr: string
+  retryable: boolean
+}
+
+const retryableError = Symbol.for("opencode-to-speech.retryable-generation-error")
+class RetryableGenerationError extends Error {
+  readonly [retryableError] = true
 }
 
 const MAX_AUDIO_BYTES = 128 * 1024 * 1024
@@ -56,14 +63,17 @@ interface PocketState {
   libraEnabled: boolean
   libraWarming?: Promise<void>
   owners: Set<symbol>
+  shutdown?: AbortController
 }
 
 // Locations load separate module instances inside the same OpenCode service.
 const stateKey = Symbol.for("opencode-to-speech.pocket-worker")
 const shared = globalThis as typeof globalThis & { [stateKey]?: PocketState }
 const state = shared[stateKey] ??= { libraEnabled: false, owners: new Set() }
+state.shutdown ??= new AbortController()
 
-function terminate(worker: Worker, error?: Error): Promise<void> {
+function terminate(worker: Worker, error?: Error, retryable = true): Promise<void> {
+  if (!retryable) worker.retryable = false
   worker.failure ??= error
   worker.closing = true
   clearTimeout(worker.idle)
@@ -73,7 +83,10 @@ function terminate(worker: Worker, error?: Error): Promise<void> {
 
 export function stopPocket(): Promise<void> {
   state.libraEnabled = false
-  return state.active ? terminate(state.active, new Error("Leitura interrompida ao encerrar o Pocket TTS.")) : Promise.resolve()
+  const error = new Error("Leitura interrompida ao encerrar o Pocket TTS.")
+  state.shutdown!.abort(error)
+  state.shutdown = new AbortController()
+  return state.active ? terminate(state.active, error, false) : Promise.resolve()
 }
 
 export function retainPocket(owner: symbol): void {
@@ -164,7 +177,7 @@ function receiveStream(worker: Worker, pending: Generation, part: Buffer): void 
     pending.bytes = 0
     pending.size = undefined
     try { pending.onAudio!(audio) } catch (error) {
-      void terminate(worker, error instanceof Error ? error : new Error("Falha no stream Libra."))
+      void terminate(worker, error instanceof Error ? error : new Error("Falha no stream Libra."), false)
       return
     }
     if (worker.closing) return
@@ -185,7 +198,7 @@ function startWorker(python: string, modelPath: string, script: string, key: str
     },
   })
   let closed!: () => void
-  const worker: Worker = { child, key, closed: new Promise<void>((resolve) => { closed = resolve }), closing: false, stderr: "" }
+  const worker: Worker = { child, key, closed: new Promise<void>((resolve) => { closed = resolve }), closing: false, stderr: "", retryable: true }
   child.stdout.on("data", (part: Buffer) => receive(worker, part))
   let diagnosticLine = ""
   child.stderr.on("data", (part: Buffer) => {
@@ -203,13 +216,17 @@ function startWorker(python: string, modelPath: string, script: string, key: str
     }
   })
   child.stdin.on("error", () => { void terminate(worker, new Error("Não foi possível enviar o texto ao Pocket TTS.")) })
-  child.on("error", () => { worker.failure ??= new Error("Não foi possível iniciar o processo local do Pocket TTS.") })
+  child.on("error", () => {
+    worker.retryable = false
+    worker.failure ??= new Error("Não foi possível iniciar o processo local do Pocket TTS.")
+  })
   child.on("close", () => {
     clearTimeout(worker.idle)
     if (state.active === worker) state.active = undefined
     const pending = detach(worker)
     const detail = worker.stderr.split("\n").find((line) => /^(POCKET|VOICE)_ERROR:/.test(line))
-    pending?.reject(worker.failure ?? new Error(detail?.replace(/^(POCKET|VOICE)_ERROR:/, `${name}:`) || `O ${name} local não conseguiu gerar o áudio.`))
+    const error = worker.failure ?? new Error(detail?.replace(/^(POCKET|VOICE)_ERROR:/, `${name}:`) || `O ${name} local não conseguiu gerar o áudio.`)
+    pending?.reject(worker.retryable ? new RetryableGenerationError(error.message, { cause: error }) : error)
     closed()
   })
   return worker
@@ -220,11 +237,65 @@ export async function synthesizePocket(
   signal?: AbortSignal,
   options: PocketOptions = {},
 ): Promise<Buffer> {
+  const shutdown = state.shutdown!.signal
+  const retrySignal = signal ? AbortSignal.any([signal, shutdown]) : shutdown
+  const delays = options.retryDelaysMs ?? [250, 500, 1000]
+  let delivered = 0
+  for (let attempt = 0; ; attempt++) {
+    retrySignal.throwIfAborted()
+    // Regenerate the same seeded request, but never send previously delivered
+    // samples again. Incomplete frames were never delivered and are regenerated.
+    let skip = delivered
+    try {
+      const audio = await synthesizeOnce(chunks, signal, {
+        ...options,
+        onAudio: options.onAudio ? (pcm) => {
+          const skipped = Math.min(skip, pcm.length)
+          skip -= skipped
+          const remaining = pcm.subarray(skipped)
+          if (!remaining.length) return
+          options.onAudio!(remaining)
+          delivered += remaining.length
+        } : undefined,
+      }, shutdown)
+      if (skip) throw new RetryableGenerationError("O áudio regenerado pelo Libra terminou antes do ponto de retomada.")
+      return audio
+    } catch (error) {
+      if (!(error instanceof Error) || !(retryableError in error) || attempt >= delays.length || retrySignal.aborted) throw error
+      await retryDelay(delays[attempt]!, retrySignal)
+    }
+  }
+}
+
+function retryDelay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", abort)
+      reject(signal.reason)
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", abort)
+      resolve()
+    }, ms)
+    signal.addEventListener("abort", abort, { once: true })
+    if (signal.aborted) abort()
+  })
+}
+
+async function synthesizeOnce(
+  chunks: string[],
+  signal?: AbortSignal,
+  options: PocketOptions = {},
+  shutdown?: AbortSignal,
+): Promise<Buffer> {
   signal?.throwIfAborted()
+  shutdown?.throwIfAborted()
   if (options.warm && !state.libraEnabled) throw new Error("O Libra TTS foi desativado durante a pré-carga.")
   if (options.engine === "libra" && !options.warm && state.libraWarming) {
     await state.libraWarming
     signal?.throwIfAborted()
+    shutdown?.throwIfAborted()
   }
   if (!options.warm && (!chunks.length || !chunks.some((text) => text.trim()))) throw new Error("Não há texto para ler.")
   const base = join(homedir(), ".local/share/opencode/voice-models/libra-tts")
@@ -241,19 +312,19 @@ export async function synthesizePocket(
   const key = JSON.stringify([python, modelPath, script, engine])
   if (state.active?.closing) {
     await state.active.closed
-    return synthesizePocket(chunks, signal, options)
+    return synthesizeOnce(chunks, signal, options, shutdown)
   }
   if (state.active?.pending) throw new Error("O Pocket TTS já está gerando outra leitura. Tente novamente.")
   if (state.active && state.active.key !== key) {
     await terminate(state.active)
-    return synthesizePocket(chunks, signal, options)
+    return synthesizeOnce(chunks, signal, options, shutdown)
   }
   const worker = state.active ??= startWorker(python, modelPath, script, key, engine)
   clearTimeout(worker.idle)
   worker.stderr = ""
   return new Promise<Buffer>((resolve, reject) => {
     const abort = () => {
-      void terminate(worker, new Error("Leitura cancelada.")).then(() => {
+      void terminate(worker, new Error("Leitura cancelada."), false).then(() => {
         if (state.libraEnabled && engine === "libra") void warmLibra(undefined, options).catch(() => {})
       })
     }

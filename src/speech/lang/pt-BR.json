@@ -393,10 +393,11 @@
     "success": "sâksés",
     "failed": "féild",
 
-    "executei": "eze cu tei",
-    "reexecutei": "re eze cu tei",
-    "hexadecimal": "héquissa dêcimal",
-    "hexadecimais": "héquissa dêcimais",
+    "executei": "ezêcutêi",
+    "execute": "ezêcutê",
+    "reexecutei": "rê-ezêcutêi",
+    "hexadecimal": "éksa dêssimal",
+    "hexadecimais": "éksa dêssimais",
 
     "ex.": "exemplo",
     "p.ex.": "por exemplo",

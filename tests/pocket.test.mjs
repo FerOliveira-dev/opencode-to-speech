@@ -11,7 +11,7 @@ async function fixture(run) {
   const modelPath = await mkdtemp(join(tmpdir(), "pocket-test-"))
   await mkdir(join(modelPath, "frontend"))
   for (const file of ["config.json", "model.safetensors", "tokenizer.json", "codec.safetensors", "frontend/en_lexicon.tsv", "frontend/en_acronyms.txt", "frontend/zh_rare_tokens.json"]) await writeFile(join(modelPath, file), "synthetic")
-  const options = { python: process.env.TEST_PYTHON || "python3", modelPath, script: fileURLToPath(new URL("./fixtures/pocket-worker.py", import.meta.url)), timeoutMs: 2000, idleTimeoutMs: 5000 }
+  const options = { python: process.env.TEST_PYTHON || "python3", modelPath, script: fileURLToPath(new URL("./fixtures/pocket-worker.py", import.meta.url)), timeoutMs: 2000, idleTimeoutMs: 5000, retryDelaysMs: [] }
   try { await run(options) } finally { await stopPocket(); await rm(modelPath, { recursive: true, force: true }) }
 }
 
@@ -236,4 +236,64 @@ test("rejects missing local files, cancelled requests, empty input and concurren
 test("spawn failure clears the guard so a later valid request can run", () => fixture(async (options) => {
   await assert.rejects(synthesizePocket(["text"], undefined, { ...options, python: options.modelPath }), /iniciar/)
   assert.ok((await synthesizePocket(["retry"], undefined, options)).length > 44)
+}))
+
+test("transient Libra failure restarts the worker and retries the same request by default", () => libraFixture(async (options) => {
+  const audio = await synthesizePocket(["retry-once"], undefined, { ...options, retryDelaysMs: undefined })
+  assert.equal(audio.toString("ascii", 0, 4), "RIFF")
+  assert.equal(await readFile(join(options.modelPath, "worker.starts"), "utf8"), "2")
+  const request = JSON.parse(await readFile(join(options.modelPath, "request.json"), "utf8"))
+  assert.deepEqual(request.chunks, ["retry-once"])
+}))
+
+test("stream retries resume after delivered samples even when frame boundaries change", () => libraFixture(async (options) => {
+  const frames = []
+  await synthesizePocket(["retry-partial-stream"], undefined, { ...options, retryDelaysMs: [10, 20, 30], onAudio: (pcm) => frames.push(pcm) })
+  assert.deepEqual(frames.map((pcm) => pcm.length), [200, 200, 4400])
+  const expected = Buffer.alloc(4800)
+  for (let index = 0; index < expected.length; index += 2) expected.writeInt16LE(1, index)
+  assert.deepEqual(Buffer.concat(frames), expected)
+}))
+
+test("failure after all PCM but before EOF retries without duplicate audio", () => libraFixture(async (options) => {
+  let bytes = 0
+  await synthesizePocket(["retry-eof"], undefined, { ...options, retryDelaysMs: [10], onAudio: (pcm) => { bytes += pcm.length } })
+  assert.equal(bytes, 4800)
+  assert.equal(await readFile(join(options.modelPath, "worker.starts"), "utf8"), "2")
+}))
+
+test("persistent failures stop after the configured retry budget", () => libraFixture(async (options) => {
+  await assert.rejects(synthesizePocket(["retry-always"], undefined, { ...options, retryDelaysMs: [10, 20, 30] }), /falha transitória/)
+  assert.equal(await readFile(join(options.modelPath, "worker.starts"), "utf8"), "4")
+  await assertExited(options.modelPath)
+}))
+
+for (const stop of [false, true]) test(`${stop ? "shutdown" : "abort"} interrupts retry backoff without restarting the worker`, () => libraFixture(async (options) => {
+  const controller = new AbortController()
+  const pending = synthesizePocket(["retry-always"], controller.signal, { ...options, retryDelaysMs: [5000] })
+  const rejected = assert.rejects(pending, stop ? /interrompida/ : /abort/i)
+  // Wait for the first worker to fail and enter backoff, not for a fixed startup time.
+  for (let index = 0; index < 100; index++) {
+    try { await readFile(join(options.modelPath, "retry.attempts")); break } catch { await delay(10) }
+  }
+  await delay(100)
+  if (stop) await stopPocket()
+  else controller.abort()
+  await rejected
+  assert.equal(await readFile(join(options.modelPath, "worker.starts"), "utf8"), "1")
+}))
+
+test("audio consumer errors are not retried", () => libraFixture(async (options) => {
+  await assert.rejects(synthesizePocket(["consumer"], undefined, {
+    ...options, retryDelaysMs: [10, 20, 30], onAudio: () => { throw new Error("consumer failed") },
+  }), /consumer failed/)
+  assert.equal(await readFile(join(options.modelPath, "worker.starts"), "utf8"), "1")
+}))
+
+test("retry works when another location created the shared worker", () => libraFixture(async (options) => {
+  await synthesizePocket(["first location"], undefined, options)
+  const other = await import("../src/pocket.ts?retry-location")
+  const audio = await other.synthesizePocket(["retry-once"], undefined, { ...options, retryDelaysMs: [10] })
+  assert.equal(audio.toString("ascii", 0, 4), "RIFF")
+  assert.equal(await readFile(join(options.modelPath, "worker.starts"), "utf8"), "2")
 }))

@@ -196,11 +196,14 @@ async function finishDictation(ctx: Context, send = true, submit = false): Promi
     signal.throwIfAborted()
     if (!send || (draft.inserted && !submit)) return
     const segments = await withDeadline(() => decodeSegments(draft.raw), 15_000, "Não foi possível preparar o áudio a tempo. Tente novamente.", signal)
+    const managedWhisper = readSettings().stt.provider === "whisper"
     const text = await transcribeDraft(draft, segments, {
+      // Managed Whisper retries on the server; do not multiply that budget here.
+      retry: !managedWhisper,
       save: (value) => withDeadline(() => persist(value), 10_000, "O armazenamento local não respondeu.", signal),
       transcribe: (audio, parent) => withDeadline(async (requestSignal) =>
         (await transcribeRpc(ctx, toBase64(audio), "wav", requestSignal)).text,
-      45_000, "O serviço não respondeu em 45 segundos. Tente novamente.", parent),
+      managedWhisper ? 180_000 : 45_000, "O serviço não respondeu a tempo. Tente novamente.", parent),
       wait: waitForRetry,
       progress: (completed, total, attempt) => {
         showProgress(total > 1
