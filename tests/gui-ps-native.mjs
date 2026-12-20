@@ -136,6 +136,15 @@ try {
   nodes = await tree()
   assert.equal(nodes.some(node => node.key === "voice-stop-reading" && !node.exiting), false)
   assert.ok(nodes.some(node => node.key === "voice-read-last" && !node.exiting), "stop returns to a speaker")
+  if (scene !== "draft") {
+    await tap("prompt")
+    await input({ type: "key", name: "w", code: "KeyW", base: "w", ctrl: true, alt: true })
+    await rpc("wait", { text: "Parar toda a leitura", timeout: 10 })
+    await input({ type: "key", name: "w", code: "KeyW", base: "w", ctrl: true, alt: true })
+    nodes = await tree()
+    assert.equal(nodes.some(node => node.key === "voice-stop-reading" && !node.exiting), false)
+    assert.equal(nodes.find(node => node.key === "prompt").text, "", "shortcut must not type w")
+  }
   // Exercise the plugin's default chord in a fresh profile, without rebinding
   // any native shortcut or invoking Commands.Run to simulate keyboard input.
   // Include the physical key and unmodified base, as native keyboard input does:

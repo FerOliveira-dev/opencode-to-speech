@@ -4,6 +4,7 @@ import { plugin, createRuntime } from "../../src/gui-ps/core"
 import { createDictation } from "../../src/gui-ps/dictation"
 import { installDictationEnter } from "../../src/gui-ps/dictation-enter"
 import { installComposerControls } from "../../src/gui-ps/composer-controls"
+import { installReadingShortcut } from "../../src/gui-ps/reading-controls"
 
 module.exports = plugin.defineWindow((ctx: any) => {
   const rt = createRuntime(ctx)
@@ -62,6 +63,7 @@ module.exports = plugin.defineWindow((ctx: any) => {
     },
   }
   installComposerControls(rt, dictate, reading as any)
+  installReadingShortcut(rt, reading.player as any, reading.readings as any, reading.readLast, "Ouvir última resposta")
   ctx.AddComposerPill({
     id: "simulate-reading",
     show: () => ({ label: "Simulate reading" }),

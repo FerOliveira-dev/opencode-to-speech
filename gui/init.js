@@ -2001,15 +2001,39 @@ function createReadings(rt, player) {
 }
 
 // src/gui-ps/reading-controls.ts
+function canStop(player, readings) {
+  return player.active() || !!readings.state.active || readings.state.waiting.length > 0;
+}
+function stopReading(player, readings) {
+  readings.autoCancel();
+  readings.clear();
+  player.stop();
+}
+function installReadingShortcut(rt, player, readings, readLast, title) {
+  rt.ctx.AddCommand({
+    id: "read-aloud",
+    title,
+    bind: "ctrl+alt+w",
+    editable: true,
+    enabled: () => {
+      rt.sig.Version();
+      return canStop(player, readings) || rt.settings.enabled && !!rt.S.Sessions.Routed()?.id;
+    },
+    run: () => {
+      if (canStop(player, readings)) stopReading(player, readings);
+      else if (rt.settings.enabled && rt.S.Sessions.Routed()?.id) readLast();
+    }
+  });
+}
 function renderReadingControl(player, readings, readLast, enabled = true) {
-  const stoppable = player.active() || !!readings.state.active || readings.state.waiting.length > 0;
+  const stoppable = canStop(player, readings);
   if (!stoppable) {
     if (!readLast) return null;
     return ui.iconButton({
       key: "voice-read-last",
       icon: "speaker",
       label: "Ouvir \xFAltima resposta",
-      help: "Ouvir \xFAltima resposta",
+      help: "Ouvir \xFAltima resposta (Ctrl+Alt+W)",
       variant: "ghost-muted",
       size: "small",
       disabled: !enabled,
@@ -2022,13 +2046,11 @@ function renderReadingControl(player, readings, readLast, enabled = true) {
     key: "voice-stop-reading",
     icon: "stop",
     label: "Parar toda a leitura",
-    help: "Parar toda a leitura",
+    help: "Parar toda a leitura (Ctrl+Alt+W)",
     variant: "ghost-muted",
     size: "small",
     onPress: () => {
-      readings.autoCancel();
-      readings.clear();
-      player.stop();
+      stopReading(player, readings);
     }
   });
 }
@@ -2970,14 +2992,9 @@ module.exports = plugin.defineWindow((ctx) => {
       }
     }
   }
-  ctx.AddCommand({
-    id: "read-aloud",
-    title: t("command.read-aloud"),
-    enabled: () => rt.settings.enabled,
-    run: () => {
-      void readLast();
-    }
-  });
+  installReadingShortcut(rt, player, readings, () => {
+    void readLast();
+  }, t("command.read-aloud"));
   ctx.AddSlot({
     id: "auto-read-header",
     at: "session.header",

@@ -8,6 +8,7 @@ import { createDictation } from "./dictation"
 import { installDictationEnter } from "./dictation-enter"
 import { createPlayer } from "./player"
 import { createReadings, matchesReadingTurn } from "./reading"
+import { installReadingShortcut } from "./reading-controls"
 import { installComposerControls } from "./composer-controls"
 import { createSettingsPage } from "./settings-view"
 
@@ -210,14 +211,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  ctx.AddCommand({
-    id: "read-aloud",
-    title: t("command.read-aloud"),
-    enabled: () => rt.settings.enabled,
-    run: () => {
-      void readLast()
-    },
-  })
+  installReadingShortcut(rt, player, readings, () => { void readLast() }, t("command.read-aloud"))
 
   ctx.AddSlot({
     id: "auto-read-header",

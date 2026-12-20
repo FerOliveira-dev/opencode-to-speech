@@ -16,7 +16,7 @@ runInNewContext(bundle.outputFiles[0].text, {
     iconButton: props => props,
   } : {},
 })
-const { renderReadingControl } = module.exports
+const { renderReadingControl, installReadingShortcut } = module.exports
 
 function fixture() {
   const calls = []
@@ -80,4 +80,31 @@ test("a paused queue alone still exposes stop", () => {
   const { render, readings } = fixture()
   readings.state.waiting = [{ source: { messageID: "step-3" } }]
   assert.equal(render()[1].icon, "stop")
+})
+
+test("Ctrl+Alt+W reads the last response and stops on the next press, even in editable fields", () => {
+  const { player, readings, calls } = fixture()
+  let command
+  const rt = {
+    ctx: { AddCommand: spec => { command = spec } },
+    sig: { Version() {} },
+    settings: { enabled: true },
+    S: { Sessions: { Routed: () => ({ id: "session" }) } },
+  }
+  installReadingShortcut(rt, player, readings, () => {
+    calls.push("read-last")
+    player.state.phase = "planning"
+  }, "Ouvir última resposta")
+  assert.equal(command.bind, "ctrl+alt+w")
+  assert.equal(command.editable, true)
+  assert.equal(command.enabled(), true)
+  command.run()
+  command.run()
+  assert.deepEqual(calls, ["read-last", "cancel-live", "clear", "stop"])
+  rt.settings.enabled = false
+  assert.equal(command.enabled(), false)
+  command.run()
+  assert.equal(calls.length, 4)
+  player.state.phase = "speaking"
+  assert.equal(command.enabled(), true, "stop stays available even after disabling reading")
 })
