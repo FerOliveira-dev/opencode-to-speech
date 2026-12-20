@@ -80,10 +80,6 @@ export interface TtsSettings {
   libraTemperature: number
   libraGap: number
   libraSampleText: string
-  /** Base URL of the local Kitsune (Nyra/Hana) server. */
-  /** Which trained voice the local server should use. */
-  /** Path to kitsune_tts_server.py, used to start it on demand. */
-  /** VoiceBox / OpenAI-compatible gateway. */
 }
 
 export interface VoiceSettings {

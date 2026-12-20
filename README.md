@@ -1,6 +1,6 @@
-# OpenCode to Speech — Libra TTS fork
+# OpenCode to Speech
 
-Modified fork of [NakamuraIA/opencode-plugin-voice](https://github.com/NakamuraIA/opencode-plugin-voice). Original author: NakamuraIA. The MIT license is preserved.
+An independent voice plugin for OpenCode. Initially based on [NakamuraIA/opencode-plugin-voice](https://github.com/NakamuraIA/opencode-plugin-voice), originally authored by NakamuraIA. Original copyright notices and the MIT license are preserved; see [project origins and architecture](PROJECT.md).
 
 Offline Libra TTS with incremental playback, eight voices, styles, Portuguese normalization, shared reading queue, volume control and a configurable automatic-reading shortcut. Dictation supports local Whisper, OpenRouter, Groq and a configurable OpenAI-compatible transcription server.
 
@@ -26,7 +26,7 @@ To install only the local language runtimes without downloading models:
 curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh | sh -s -- --bootstrap-only
 ```
 
-You can run the full command again to resume setup. It registers `github:FerOliveira-dev/opencode-to-speech#main` and calls the supported `opencode plugin update` command for that target. Before handing off, it compares the installed lockfile's Git revision with `main`, checks the installer protocol, and logs the revision being executed. Old cache timestamps and “installed and added” messages are not proof of freshness. If revision verification or updating fails, setup stops without executing the old copy; cached files are not deleted by the script. Only obsolete registrations for this fork are migrated. The Settings → Voice page only reports whether the required files are present.
+You can run the full command again to resume setup. It registers `github:FerOliveira-dev/opencode-to-speech#main` and calls the supported `opencode plugin update` command for that target. Before handing off, it compares the installed lockfile's Git revision with `main`, checks the installer protocol, and logs the revision being executed. Old cache timestamps and “installed and added” messages are not proof of freshness. If revision verification or updating fails, setup stops without executing the old copy; cached files are not deleted by the script. Only obsolete registrations for this project are migrated. The Settings → Voice page only reports whether the required files are present.
 
 The Python installer has its own environment, with explicit `truststore==0.10.5`, bootstrapped by uv with system certificates before Libra exists. Its HTTPS requests use an explicit verifying SSL context, without global SSL injection. Authorized certificate and proxy settings are forwarded through a small allowlist, including `SSL_CERT_FILE`, `SSL_CERT_DIR` and upper/lowercase proxy variables; unrelated credentials and TLS-bypass settings are not forwarded to installers. Explicit Python CA overrides replace default roots and must be valid. Node, Python, Libra/CUDA versions, model hashes and default installation paths are unchanged on Ubuntu.
 
@@ -56,7 +56,7 @@ The bootstrap script comes from `raw.githubusercontent.com`; OpenCode obtains th
 - Linux x64 CUDA installation and transcription were tested on an RTX 4070; this is not a guarantee for every distribution or GPU.
 - The prebuilt server uses a dynamic TCP port on `127.0.0.1`, a random route prefix and an empty private static-file directory. It is not exposed to the LAN, but this is not authentication against other local processes/users. Legacy servers keep their Unix-socket transport.
 
-For privacy, worker details, tests and runtime layout, see [FORK.md](FORK.md). Runtime and model files have their own licenses; see [Licensing](FORK.md#licensing). The Brazilian Portuguese guide is also available in [README.pt-BR.md](README.pt-BR.md).
+For privacy, worker details, tests and runtime layout, see [PROJECT.md](PROJECT.md). Runtime and model files have their own licenses; see [Licensing](PROJECT.md#licensing). The Brazilian Portuguese guide is also available in [README.pt-BR.md](README.pt-BR.md).
 
 ```sh
 npm install

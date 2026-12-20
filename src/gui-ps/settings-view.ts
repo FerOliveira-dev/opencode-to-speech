@@ -516,7 +516,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
         row(
           "tts-engine",
           "Engine",
-          "Selecione Kokoro para escolher uma voz local em português brasileiro na lista abaixo.",
+          "Libra TTS: síntese local e offline. Escolha a voz e o estilo abaixo.",
           settingsSelect({
             key: "tts-engine-select",
             options: engineOptions,

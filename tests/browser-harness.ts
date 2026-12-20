@@ -66,7 +66,7 @@ const ctx = {
   screen: { current: () => draftTab() ? undefined : ({ composer: { insert: (text: string) => { state.inserted.push(text); state.prompt += text }, text: () => state.prompt, model: () => undefined, focus() {} } }) },
   toast: { show: (input: { title: string }) => state.messages.push(input.title) },
   client: { rpc: () => ({
-    getSettings: async () => ({ ...DEFAULT_SETTINGS, tts: { ...DEFAULT_SETTINGS.tts, engine: "pocket", autoSpeak: true } }),
+    getSettings: async () => ({ ...DEFAULT_SETTINGS, tts: { ...DEFAULT_SETTINGS.tts, engine: "libra", autoSpeak: true } }),
     assistantText: async (input: { partID: string }) => {
       state.readRequests.push(input.partID)
       return { messageID: input.partID.split(":")[0], text: `Texto da resposta ${input.partID}` }

@@ -311,11 +311,11 @@ export function VoiceSettingsPage() {
       <ui.SettingsSection title="Text to Speech">
         <ui.SettingsRow
           title="Engine"
-          description="Selecione Kokoro para escolher uma voz local em português brasileiro na lista abaixo."
+          description="Libra TTS: síntese local e offline. Escolha a voz e o estilo abaixo."
         >
           <ui.Select
             options={engineOptions}
-            value={false ? "kokoro" : t().engine}
+            value={t().engine}
             onChange={() => {}}
             label="TTS engine"
           />

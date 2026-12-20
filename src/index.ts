@@ -1,19 +1,21 @@
 import { Plugin } from "@opencode/plugin"
 import { createServer } from "node:http"
 import { randomUUID } from "node:crypto"
-import { appendFileSync } from "node:fs"
+import { appendFileSync, mkdirSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
 import { Voice } from "./rpc"
 import { loadSettings, saveSettings, lastAssistantText, selectedAssistantText, assistantTurnID } from "./service"
 import { transcribeAudio, listOpenRouterModels, listLocalModels, GROQ_MODELS } from "./stt"
 import { cleanForSpeech, synthesize, splitForSpeech, streamPreparedSpeech, ttsMimeType } from "./tts"
 import { LIBRA_VOICES, normalizeSettings, maskKey, isMaskedKey, type TtsSettings, type VoiceSettings } from "./settings"
-import { retainPocket, releasePocket, stopPocket, warmLibra } from "./pocket"
+import { retainLibra, releaseLibra, stopLibra, warmLibra } from "./libra"
 import { stopWhisper, transcribeWhisper, warmWhisper } from "./whisper"
 import { setupStatus } from "./local-setup"
 
 // Server part: storage-backed settings, the RPC implementations, and the
 // session lookup used by the GUI to read a reply aloud. All audio work
-// (network, Edge TTS) happens here; the window only records and plays.
+// (transcription requests and local Libra synthesis) happens here; the window only records and plays.
 
 // Saved API keys live in plugin storage (typed into the settings page).
 // Resolution order: storage -> environment -> plugin options.
@@ -55,15 +57,15 @@ function cacheSet(key: string, audio: Buffer): void {
 export default Plugin.define({
   id: "opencode-to-speech",
   async setup(ctx) {
-    const pocketOwner = Symbol("voice-location")
-    retainPocket(pocketOwner)
+    const libraOwner = Symbol("voice-location")
+    retainLibra(libraOwner)
     const ttsGuidanceHook = await ctx.session.hook("context", async (event) => {
       if (!(await loadSettings(ctx)).enabled) return
       event.system.push({ type: "text", text: LIBRA_TTS_SYSTEM_NOTE })
     })
     function warmLocalModels(settings: VoiceSettings): void {
       if (!settings.enabled) return
-      if (settings.tts.engine === "libra") void warmLibra(pocketOwner).catch((error) => console.warn("[opencode-to-speech] Libra:", error.message))
+      if (settings.tts.engine === "libra") void warmLibra(libraOwner).catch((error) => console.warn("[opencode-to-speech] Libra:", error.message))
       if (settings.stt.provider === "whisper") void warmWhisper().catch((error) => console.warn("[opencode-to-speech] Whisper:", error.message))
     }
     const option = (name: string): string => {
@@ -96,7 +98,7 @@ export default Plugin.define({
     }
 
     // The GUI receives one continuous audio through an authenticated loopback URL.
-    // Local models return a complete WAV; Pocket retains its worker briefly for reuse.
+    // Buffered synthesis returns a complete WAV; Libra retains its worker for reuse.
     interface SpeechStream {
       text: string
       settings: TtsSettings
@@ -226,7 +228,7 @@ export default Plugin.define({
         }
         await Promise.all([
           !next.enabled ? stopWhisper() : undefined,
-          !next.enabled ? stopPocket() : undefined,
+          !next.enabled ? stopLibra() : undefined,
         ])
         warmLocalModels(await loadSettings(ctx))
         return {}
@@ -377,8 +379,10 @@ export default Plugin.define({
       debugLog: async (input) => {
         try {
           const { message } = input as { message: string }
+          const logDir = join(homedir(), ".local/share/opencode/log")
+          mkdirSync(logDir, { recursive: true })
           appendFileSync(
-            "E:/Kitsune-TTS-resume/_plugin_debug.log",
+            join(logDir, "voice-player.log"),
             `${new Date().toISOString()} ${message}\n`,
             "utf8",
           )
@@ -393,7 +397,7 @@ export default Plugin.define({
     return async () => {
       await ttsGuidanceHook.dispose()
       void stopWhisper()
-      void releasePocket(pocketOwner)
+      void releaseLibra(libraOwner)
       server.close()
       for (const entry of streams.values()) {
         clearTimeout(entry.timer)

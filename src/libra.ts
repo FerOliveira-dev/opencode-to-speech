@@ -5,7 +5,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-interface PocketOptions {
+interface LibraOptions {
   engine?: "libra"
   python?: string
   modelPath?: string
@@ -58,7 +58,7 @@ class RetryableGenerationError extends Error {
 
 const MAX_AUDIO_BYTES = 128 * 1024 * 1024
 const IDLE_TIMEOUT_MS = 3 * 60_000
-interface PocketState {
+interface LibraState {
   active?: Worker
   libraEnabled: boolean
   libraWarming?: Promise<void>
@@ -67,8 +67,9 @@ interface PocketState {
 }
 
 // Locations load separate module instances inside the same OpenCode service.
+// Keep the historical key so hot reloads share the existing worker and owners.
 const stateKey = Symbol.for("opencode-to-speech.pocket-worker")
-const shared = globalThis as typeof globalThis & { [stateKey]?: PocketState }
+const shared = globalThis as typeof globalThis & { [stateKey]?: LibraState }
 const state = shared[stateKey] ??= { libraEnabled: false, owners: new Set() }
 state.shutdown ??= new AbortController()
 
@@ -81,21 +82,21 @@ function terminate(worker: Worker, error?: Error, retryable = true): Promise<voi
   return worker.closed
 }
 
-export function stopPocket(): Promise<void> {
+export function stopLibra(): Promise<void> {
   state.libraEnabled = false
-  const error = new Error("Leitura interrompida ao encerrar o Pocket TTS.")
+  const error = new Error("Leitura interrompida ao encerrar o Libra TTS.")
   state.shutdown!.abort(error)
   state.shutdown = new AbortController()
   return state.active ? terminate(state.active, error, false) : Promise.resolve()
 }
 
-export function retainPocket(owner: symbol): void {
+export function retainLibra(owner: symbol): void {
   state.owners.add(owner)
 }
 
-export function releasePocket(owner: symbol): Promise<void> {
+export function releaseLibra(owner: symbol): Promise<void> {
   if (!state.owners.delete(owner) || state.owners.size) return Promise.resolve()
-  return stopPocket()
+  return stopLibra()
 }
 
 function detach(worker: Worker): Generation | undefined {
@@ -110,7 +111,7 @@ function detach(worker: Worker): Generation | undefined {
 function receive(worker: Worker, part: Buffer): void {
   if (worker.closing) return
   const pending = worker.pending
-  if (!pending) { void terminate(worker, new Error("O Pocket TTS devolveu uma resposta inesperada.")); return }
+  if (!pending) { void terminate(worker, new Error("O Libra TTS devolveu uma resposta inesperada.")); return }
   if (pending.onAudio) {
     receiveStream(worker, pending, part)
     return
@@ -122,20 +123,20 @@ function receive(worker: Worker, part: Buffer): void {
     if (pending.header.length < 4) return
     pending.size = pending.header.readUInt32LE(0)
     if (pending.size <= 44 || pending.size > MAX_AUDIO_BYTES) {
-      void terminate(worker, new Error("O Pocket TTS devolveu um áudio inválido ou acima do limite de memória."))
+      void terminate(worker, new Error("O Libra TTS devolveu um áudio inválido ou acima do limite de memória."))
       return
     }
   }
   pending.bytes += part.length
   if (pending.bytes > pending.size!) {
-    void terminate(worker, new Error("O Pocket TTS devolveu um áudio inválido."))
+    void terminate(worker, new Error("O Libra TTS devolveu um áudio inválido."))
     return
   }
   if (part.length) pending.parts.push(part)
   if (pending.bytes !== pending.size) return
   const audio = Buffer.concat(pending.parts, pending.bytes)
   if (audio.toString("ascii", 0, 4) !== "RIFF" || audio.toString("ascii", 8, 12) !== "WAVE") {
-    void terminate(worker, new Error("O Pocket TTS devolveu um áudio inválido."))
+    void terminate(worker, new Error("O Libra TTS devolveu um áudio inválido."))
     return
   }
   detach(worker)
@@ -184,7 +185,7 @@ function receiveStream(worker: Worker, pending: Generation, part: Buffer): void 
   }
 }
 
-function startWorker(python: string, modelPath: string, script: string, key: string, engine?: PocketOptions["engine"]): Worker {
+function startWorker(python: string, modelPath: string, script: string, key: string, engine?: LibraOptions["engine"]): Worker {
   const args = ["-u", script, "--model", modelPath]
   if (engine) args.push("--engine", engine)
   const name = "Libra TTS"
@@ -215,27 +216,27 @@ function startWorker(python: string, modelPath: string, script: string, key: str
       }
     }
   })
-  child.stdin.on("error", () => { void terminate(worker, new Error("Não foi possível enviar o texto ao Pocket TTS.")) })
+  child.stdin.on("error", () => { void terminate(worker, new Error("Não foi possível enviar o texto ao Libra TTS.")) })
   child.on("error", () => {
     worker.retryable = false
-    worker.failure ??= new Error("Não foi possível iniciar o processo local do Pocket TTS.")
+    worker.failure ??= new Error("Não foi possível iniciar o processo local do Libra TTS.")
   })
   child.on("close", () => {
     clearTimeout(worker.idle)
     if (state.active === worker) state.active = undefined
     const pending = detach(worker)
-    const detail = worker.stderr.split("\n").find((line) => /^(POCKET|VOICE)_ERROR:/.test(line))
-    const error = worker.failure ?? new Error(detail?.replace(/^(POCKET|VOICE)_ERROR:/, `${name}:`) || `O ${name} local não conseguiu gerar o áudio.`)
+    const detail = worker.stderr.split("\n").find((line) => /^VOICE_ERROR:/.test(line))
+    const error = worker.failure ?? new Error(detail?.replace(/^VOICE_ERROR:/, `${name}:`) || `O ${name} local não conseguiu gerar o áudio.`)
     pending?.reject(worker.retryable ? new RetryableGenerationError(error.message, { cause: error }) : error)
     closed()
   })
   return worker
 }
 
-export async function synthesizePocket(
+export async function synthesizeLibra(
   chunks: string[],
   signal?: AbortSignal,
-  options: PocketOptions = {},
+  options: LibraOptions = {},
 ): Promise<Buffer> {
   const shutdown = state.shutdown!.signal
   const retrySignal = signal ? AbortSignal.any([signal, shutdown]) : shutdown
@@ -286,7 +287,7 @@ function retryDelay(ms: number, signal: AbortSignal): Promise<void> {
 async function synthesizeOnce(
   chunks: string[],
   signal?: AbortSignal,
-  options: PocketOptions = {},
+  options: LibraOptions = {},
   shutdown?: AbortSignal,
 ): Promise<Buffer> {
   signal?.throwIfAborted()
@@ -314,7 +315,7 @@ async function synthesizeOnce(
     await state.active.closed
     return synthesizeOnce(chunks, signal, options, shutdown)
   }
-  if (state.active?.pending) throw new Error("O Pocket TTS já está gerando outra leitura. Tente novamente.")
+  if (state.active?.pending) throw new Error("O Libra TTS já está gerando outra leitura. Tente novamente.")
   if (state.active && state.active.key !== key) {
     await terminate(state.active)
     return synthesizeOnce(chunks, signal, options, shutdown)
@@ -328,7 +329,7 @@ async function synthesizeOnce(
         if (state.libraEnabled && engine === "libra") void warmLibra(undefined, options).catch(() => {})
       })
     }
-    const timer = setTimeout(() => { void terminate(worker, new Error("O Pocket TTS demorou demais para gerar o áudio. Tente novamente.")) },
+    const timer = setTimeout(() => { void terminate(worker, new Error("O Libra TTS demorou demais para gerar o áudio. Tente novamente.")) },
       options.timeoutMs ?? Math.min(600_000, 60_000 + chunks.length * 20_000))
     worker.pending = {
       resolve, reject, timer, signal, abort, header: Buffer.alloc(0), parts: [], bytes: 0,
@@ -341,12 +342,12 @@ async function synthesizeOnce(
   })
 }
 
-export function warmLibra(owner?: symbol, options: PocketOptions = {}): Promise<void> {
+export function warmLibra(owner?: symbol, options: LibraOptions = {}): Promise<void> {
   if (owner) state.owners.add(owner)
   state.libraEnabled = true
   if (state.libraWarming) return state.libraWarming
   if (state.active && !state.active.closing && state.active.key.includes('"libra"')) return Promise.resolve()
-  state.libraWarming = synthesizePocket([], undefined, { ...options, onAudio: undefined, engine: "libra", warm: true })
+  state.libraWarming = synthesizeLibra([], undefined, { ...options, onAudio: undefined, engine: "libra", warm: true })
     .then(() => {}).finally(() => { state.libraWarming = undefined })
   return state.libraWarming
 }

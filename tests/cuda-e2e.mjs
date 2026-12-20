@@ -1,5 +1,5 @@
 // Sonda de validação real em CUDA (não faz parte do npm test).
-// Executa o código real do plugin (pocket.ts/whisper.ts) contra o runtime instalado
+// Executa o código real do plugin (libra.ts/whisper.ts) contra o runtime instalado
 // (~/.local/share/opencode/voice-models). Requer VRAM livre: pare o llama-server antes.
 // Uso: node --experimental-strip-types tests/cuda-e2e.mjs
 import assert from "node:assert/strict"
@@ -8,7 +8,7 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { synthesizePocket, stopPocket } from "../src/pocket.ts"
+import { synthesizeLibra, stopLibra } from "../src/libra.ts"
 import { transcribeWhisper, stopWhisper } from "../src/whisper.ts"
 import { whisperRuntime } from "../src/whisper-runtime.ts"
 
@@ -50,13 +50,13 @@ async function main() {
 
   report(`1. Síntese não-stream (carga do modelo incluída)… processos synthesize.py=${libraWorkers()}`)
   const firstStarted = Date.now()
-  const first = await synthesizePocket(["Olá! Este é um teste real do Libra TTS em CUDA no Ubuntu."], undefined, options)
+  const first = await synthesizeLibra(["Olá! Este é um teste real do Libra TTS em CUDA no Ubuntu."], undefined, options)
   assert.equal(first.toString("ascii", 0, 4), "RIFF", "A saída não é WAV RIFF")
   report(`   OK: ${first.length} bytes, ${((Date.now() - firstStarted) / 1000).toFixed(1)}s, sample rate ${first.readUInt32LE(24)} Hz, processos=${libraWorkers()}`)
   assert.equal(libraWorkers(), 1, "Esperava exatamente um worker residente")
 
   const secondStarted = Date.now()
-  const second = await synthesizePocket(["Segunda leitura para provar que a instância residente foi reutilizada."], undefined, options)
+  const second = await synthesizeLibra(["Segunda leitura para provar que a instância residente foi reutilizada."], undefined, options)
   report(`2. Reutilização do worker: ${second.length} bytes em ${((Date.now() - secondStarted) / 1000).toFixed(1)}s, processos=${libraWorkers()}`)
   assert.ok(second.length > 44)
   assert.equal(libraWorkers(), 1, "O worker deve ser reutilizado, não duplicado")
@@ -64,7 +64,7 @@ async function main() {
   const streamChunks = []
   let firstChunkMs = 0
   const streamStarted = Date.now()
-  await synthesizePocket(["Terceira leitura, agora em streaming com blocos PCM incrementais para reproduzir enquanto gera."], undefined, {
+  await synthesizeLibra(["Terceira leitura, agora em streaming com blocos PCM incrementais para reproduzir enquanto gera."], undefined, {
     ...options,
     onAudio: (pcm) => { if (!firstChunkMs) firstChunkMs = Date.now() - streamStarted; streamChunks.push(pcm.length) },
   })
@@ -75,11 +75,11 @@ async function main() {
 
   const controller = new AbortController()
   let received = 0
-  await synthesizePocket(["Quarta leitura longa o suficiente para o cancelamento chegar no meio da geração incremental de áudio. ".repeat(4)], controller.signal, {
+  await synthesizeLibra(["Quarta leitura longa o suficiente para o cancelamento chegar no meio da geração incremental de áudio. ".repeat(4)], controller.signal, {
     ...options,
     onAudio: (pcm) => { received += pcm.length; if (received > 40_000) controller.abort() },
   }).then(() => report("4. Cancelamento: a geração terminou antes do abort (texto curto?)"), (error) => report(`4. Cancelamento: interrompida (${error.message}) com ${received} bytes recebidos`))
-  const afterCancel = await synthesizePocket(["Após o cancelamento, a síntese continua funcionando."], undefined, options)
+  const afterCancel = await synthesizeLibra(["Após o cancelamento, a síntese continua funcionando."], undefined, options)
   report(`4b. Pós-cancelamento: ${afterCancel.length} bytes, processos=${libraWorkers()}`)
   assert.ok(afterCancel.length > 44)
   report(`   Diagnósticos do worker: ${lastDiagnostics()}`)
@@ -100,15 +100,15 @@ async function main() {
     report("5. Whisper ainda indisponível dentro da janela; transcrição não testada.")
   }
 
-  await stopPocket()
+  await stopLibra()
   await delay(1000)
   report(`6. Limpeza: processos synthesize.py=${libraWorkers()} (esperado 0 após stop)`)
-  assert.equal(libraWorkers(), 0, "Workers órfãos após stopPocket")
+  assert.equal(libraWorkers(), 0, "Workers órfãos após stopLibra")
   report("=== Fim da sonda ===")
 }
 
 main().catch(async (error) => {
   report(`FALHA: ${error instanceof Error ? `${error.message}\n${error.stack}` : String(error)}`)
-  try { await stopPocket(); await stopWhisper() } catch { /* Best effort. */ }
+  try { await stopLibra(); await stopWhisper() } catch { /* Best effort. */ }
   process.exitCode = 1
 })

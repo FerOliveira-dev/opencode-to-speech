@@ -123,29 +123,29 @@ the public cache-handoff test, not a test of integrated OpenCode voice use.
 
 ## Existing service probes
 
-Manual scripts, kept out of the plugin root. They run against the real
-services (Edge TTS, OpenCode) and are not part of `npm run build:dist`.
+Manual scripts, kept out of the plugin root. The default smoke is offline;
+real synthesis requires an installed Libra runtime. RPC probes require a running
+OpenCode service. None of these probes are part of `npm run build:dist`.
 
 Run from the plugin root:
 
-```powershell
+```sh
 node --experimental-strip-types tests/split-smoke.mjs   # pure function check
-node --experimental-strip-types tests/mp3-probe.mjs     # Edge TTS sanity
-npx --yes tsx tests/smoke.mjs                           # crosses runtime imports
+node tests/smoke.mjs                                  # offline, bundles its own imports
+node tests/smoke.mjs --synthesize                     # actual installed Libra, writes WAV
 ```
 
-Scripts that pull runtime imports from `src/` (which uses bundler-style
-extensionless specifiers) need `tsx`; plain `node` only resolves the pure ones.
+Other scripts that pull runtime imports from `src/` (which uses bundler-style
+extensionless specifiers) need a compatible TypeScript bundler/runner.
+The smoke script uses the checkout's existing build tooling directly.
+`npm run test:libra` runs the synthetic worker regression suite without model weights.
 
 | Script | What it checks |
 |---|---|
 | `split-smoke.mjs` | `splitForSpeech` / `cleanForSpeech` (no network) |
-| `single-e2e.mjs` | one synthesis through `src/tts.ts` |
-| `mp3-probe.mjs` | Edge TTS returns a valid MP3 |
-| `stream-probe.mjs` | Edge TTS streaming chunks |
-| `webm-e2e.mjs` | Edge TTS WebM output |
-| `smoke.mjs` | settings, STT model lists, Edge TTS — writes `tests/out/smoke-tts.mp3` |
-| `kitsune-official-e2e.mjs` | plugin → local Kitsune official server on `127.0.0.1:8092` |
+| `single-e2e.mjs` | one local Libra synthesis through `src/tts.ts` |
+| `smoke.mjs` | offline settings, Libra voice presets and speech preparation; optional real WAV synthesis |
+| `cuda-e2e.mjs` | actual installed Libra/Whisper CUDA workers, including streaming and cancellation |
 | `chunk-e2e.mjs` | chunking through the plugin RPC |
 | `emoji-e2e.mjs` | emoji cleaning + speech |
 | `markdown-e2e.mjs` | markdown cleaning + speech |
@@ -153,8 +153,9 @@ extensionless specifiers) need `tsx`; plain `node` only resolves the pure ones.
 | `http-e2e.mjs` | synthesized audio served over HTTP |
 | `e2e.mjs` | base RPC end-to-end |
 
-The `*-e2e.mjs` scripts talk to a running OpenCode service and take the service
-password as the first argument:
+The RPC probes (such as `e2e.mjs`) talk to a running OpenCode service and take
+the service password as the first argument. Direct synthesis probes such as
+`single-e2e.mjs` and `cuda-e2e.mjs` use local runtimes instead:
 
 ```powershell
 node --experimental-strip-types tests/e2e.mjs <service-password>

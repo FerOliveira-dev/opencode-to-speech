@@ -1,6 +1,6 @@
-# OpenCode to Speech — fork com Libra TTS
+# OpenCode to Speech
 
-Fork modificado de [NakamuraIA/opencode-plugin-voice](https://github.com/NakamuraIA/opencode-plugin-voice), com crédito ao autor original NakamuraIA e licença MIT preservada.
+Plugin de voz independente para OpenCode. Inicialmente baseado em [NakamuraIA/opencode-plugin-voice](https://github.com/NakamuraIA/opencode-plugin-voice), de autoria de NakamuraIA. Os avisos de copyright originais e a licença MIT são preservados; veja a [origem e arquitetura do projeto](PROJECT.md).
 
 Libra TTS offline com streaming, oito vozes, estilos, normalização de fala em português, fila compartilhada, volume e atalho configurável para leitura automática. O ditado oferece Whisper local, OpenRouter, Groq e servidor de transcrição compatível com OpenAI.
 
@@ -36,7 +36,7 @@ Para instalar apenas os runtimes locais, sem baixar modelos:
 curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh | sh -s -- --bootstrap-only
 ```
 
-Você pode repetir o comando completo para retomar a instalação. Ele registra `github:FerOliveira-dev/opencode-to-speech#main` e chama o comando oficial `opencode plugin update` para esse alvo. Antes de delegar a execução, compara a revisão Git do lockfile instalado com `main`, confere o protocolo do instalador e informa a revisão executada. Datas do cache e mensagens “installed and added” não comprovam atualização. Se a atualização ou a conferência falhar, o setup para sem executar a cópia antiga; o script não apaga arquivos do cache. Somente registros obsoletos deste fork são migrados. A tela **Settings → Voice** apenas informa se os arquivos necessários estão presentes.
+Você pode repetir o comando completo para retomar a instalação. Ele registra `github:FerOliveira-dev/opencode-to-speech#main` e chama o comando oficial `opencode plugin update` para esse alvo. Antes de delegar a execução, compara a revisão Git do lockfile instalado com `main`, confere o protocolo do instalador e informa a revisão executada. Datas do cache e mensagens “installed and added” não comprovam atualização. Se a atualização ou a conferência falhar, o setup para sem executar a cópia antiga; o script não apaga arquivos do cache. Somente registros obsoletos deste projeto são migrados. A tela **Settings → Voice** apenas informa se os arquivos necessários estão presentes.
 
 O instalador Python tem ambiente próprio, com `truststore==0.10.5` explícito, preparado pelo uv com certificados do sistema antes de existir um ambiente Libra. As requisições HTTPS usam contexto SSL explícito com verificação, sem injeção global. Uma lista restrita preserva certificados e proxies autorizados, incluindo `SSL_CERT_FILE`, `SSL_CERT_DIR` e proxies em maiúsculas/minúsculas; credenciais alheias e opções de desativação de TLS não são repassadas aos instaladores. Overrides explícitos de CA no Python substituem as raízes padrão e precisam ser válidos. Versões de Node, Python e Libra/CUDA, hashes dos modelos e diretórios padrão do Ubuntu não foram alterados.
 
@@ -57,4 +57,4 @@ O script inicial vem de `raw.githubusercontent.com`; o OpenCode obtém o plugin 
 - A instalação e a transcrição Linux x64 CUDA foram testadas em uma RTX 4070; isso não garante compatibilidade com toda distribuição ou GPU.
 - O servidor pronto usa uma porta TCP dinâmica em `127.0.0.1`, prefixo aleatório nas rotas e uma pasta privada vazia para arquivos estáticos. Não fica exposto à rede local, mas isso não é autenticação contra outros processos/usuários da máquina. Servidores antigos continuam usando socket Unix.
 
-Para detalhes de privacidade, funcionamento dos workers, testes e layout dos arquivos, consulte [FORK.md](FORK.md). Os runtimes e os pesos mantêm licenças próprias; veja também a seção de [licenciamento](FORK.md#licensing).
+Para detalhes de privacidade, funcionamento dos workers, testes e layout dos arquivos, consulte [PROJECT.md](PROJECT.md). Os runtimes e os pesos mantêm licenças próprias; veja também a seção de [licenciamento](PROJECT.md#licensing).

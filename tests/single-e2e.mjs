@@ -1,4 +1,4 @@
-// Single continuous synthesis: the whole reply in one Edge TTS request.
+// Single continuous synthesis: the whole reply in one local Libra TTS request.
 import { synthesize, cleanForSpeech } from "../src/tts.ts";
 import { DEFAULT_SETTINGS } from "../src/settings.ts";
 

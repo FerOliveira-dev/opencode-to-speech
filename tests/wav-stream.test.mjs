@@ -17,7 +17,7 @@ function fixture() {
   const module = { exports: {} }
   runInNewContext(code, {
     module, exports: module.exports, Buffer,
-    synthesizePocket: (_chunks, _signal, options) => {
+    synthesizeLibra: (_chunks, _signal, options) => {
       emit = options.onAudio
       return new Promise((resolve) => { finish = resolve })
     },

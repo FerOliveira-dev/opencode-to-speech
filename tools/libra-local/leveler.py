@@ -8,7 +8,7 @@ sobe devagar enquanto a voz decai, levando tudo para um nível-alvo.
 Funciona com pedaços de qualquer tamanho: o resultado é o mesmo se o áudio
 chegar de uma vez ou aos poucos. Latência adicionada: ~70 ms.
 
-O worker é iniciado com um ambiente fechado (pocket.ts), então os ajustes
+O worker é iniciado com um ambiente fechado (libra.ts), então os ajustes
 ficam como constantes aqui, não como variáveis de ambiente.
 """
 import numpy as np

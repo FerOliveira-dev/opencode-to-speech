@@ -1,99 +1,52 @@
-# Publicar — GitHub + npm
+# Preparação de uma atualização
 
-Passo a passo para publicar o plugin `opencode-to-speech`.
+O OpenCode to Speech é mantido como projeto independente. A distribuição atual
+usa o repositório `FerOliveira-dev/opencode-to-speech` no GitHub e o instalador
+documentado nos READMEs. Este roteiro não publica nem modifica instalações.
 
-## 0. Antes de publicar (checklist)
+## Checklist do checkout
 
-- [ ] `npm run build:dist` passa
-- [ ] `npm test` passa
-- [ ] `npx --yes tsx tests/smoke.mjs` passa (ignora o assert de saída do libuv)
-- [ ] `LICENSE` (MIT) presente
-- [ ] README PT/EN atualizados
-- [ ] Versão correta no `package.json` (`0.1.0`)
-- [ ] Nome livre no npm: `npm view opencode-to-speech version` → E404 = livre
-- [ ] Logado no npm: `npm whoami` → `feroliveira`
+- Confira a versão atual em `package.json` e `package-lock.json`.
+- Preserve `LICENSE`, os créditos de origem e as atribuições de terceiros.
+- Atualize os guias em português e inglês quando houver mudanças de uso.
+- Execute:
 
-## 1. GitHub
-
-```powershell
-cd E:\opencode-plugins\plugins\opencode-to-speech
-git init
-git add .
-git commit -m "feat: voice plugin (STT + TTS) for OpenCode"
-git branch -M main
+```sh
+npm install
+npm run typecheck
+npm test
+node tests/smoke.mjs
+npm run build:gui
+npm run build:dist
+git diff --check
 ```
 
-Crie o repositório (escolha um):
+O smoke padrão é offline e não exige pesos. Para testar também uma síntese real
+com o Libra já instalado, execute `node tests/smoke.mjs --synthesize`.
+Testes sintéticos não substituem a validação em hardware e no aplicativo.
+Consulte [tests/README.md](tests/README.md).
 
-```powershell
-# com GitHub CLI
-gh repo create FerOliveira-dev/opencode-to-speech --public --source . --push
-```
+## Artefatos e distribuição
 
-ou crie no site e depois:
+Os dois artefatos de interface são versionados e precisam acompanhar as fontes:
 
-```powershell
-git remote add origin https://github.com/FerOliveira-dev/opencode-to-speech.git
-git push -u origin main
-```
+- `gui/init.js`: entrada nativa, gerada por `npm run build:gui`.
+- `dist/gui-experimental.cjs`: interface web experimental, gerada por
+  `npm run build:dist`.
 
-> O `dist/gui-experimental.cjs` é **commitado** de propósito: quem instalar via
-> `opencode plugin add github:...` não roda build.
-> O script `build:dist` mantém esse nome porque a preparação de dependências Git
-> do OpenCode pode falhar se tentar executar um script chamado `build`.
+Revise o diff, incluindo os artefatos gerados, antes de fazer commit e enviar a
+atualização. O instalador público acompanha `main`; alterações locais não chegam
+aos usuários até serem publicadas no repositório.
 
-## 2. npm
+O pacote está marcado como `"private": true`. Publicação no npm não faz parte do
+fluxo atual. Não remova essa proteção apenas para seguir instruções antigas.
 
-```powershell
-npm publish
-```
+## Modelos, runtimes e licenças
 
-- Se tiver 2FA, ele pede o código OTP.
-- `prepublishOnly` roda `npm run build:dist` antes de empacotar.
-- Confira o pacote sem publicar: `npm pack --dry-run` (deve listar `src/`,
-  `dist/`, `tools/`, `LICENSE`, READMEs).
+O plugin não embute os pesos do Libra ou do Whisper. Os modelos são distribuídos
+separadamente na release versionada indicada pelo instalador. Mudanças nesses
+assets exigem atualização coerente de versões, tamanhos e checksums, além de
+validação da instalação limpa e da reutilização de downloads.
 
-Verificação:
-
-```powershell
-npm view opencode-to-speech version
-```
-
-## 3. Testar a instalação pública
-
-```powershell
-opencode plugin add opencode-to-speech
-opencode plugin list
-```
-
-Depois abra **Settings → Voice**, escolha a voz e clique em **Play sample**.
-
-## 4. Release no GitHub
-
-```powershell
-git tag v0.1.0
-git push --tags
-gh release create v0.1.0 --generate-notes
-```
-
-## 5. Atualizações futuras
-
-```powershell
-npm version patch   # ou minor/major
-git push --follow-tags
-npm publish
-```
-
-Usuários atualizam com:
-
-```powershell
-opencode plugin update opencode-to-speech
-```
-
-## Observações
-
-- **Kitsune-TTS** não vai no pacote: o `tools/kitsune-local/setup.ps1` baixa o
-  código e o modelo oficiais (GPL-3.0) na máquina do usuário.
-- Se publicar um fork do Kitsune, cumpra a GPL-3.0 (código-fonte disponível).
-- O nome `@feroliveira/opencode-to-speech` também está disponível como
-  alternativa com escopo, se preferir.
+Preserve as licenças de cada runtime e modelo; a licença MIT do plugin não cobre
+automaticamente esses arquivos. Veja [PROJECT.md](PROJECT.md#licensing).

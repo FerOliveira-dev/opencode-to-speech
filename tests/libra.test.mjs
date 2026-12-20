@@ -5,14 +5,14 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { synthesizePocket, stopPocket, warmLibra, releasePocket } from "../src/pocket.ts"
+import { synthesizeLibra, stopLibra, warmLibra, retainLibra, releaseLibra } from "../src/libra.ts"
 
 async function fixture(run) {
-  const modelPath = await mkdtemp(join(tmpdir(), "pocket-test-"))
+  const modelPath = await mkdtemp(join(tmpdir(), "libra-test-"))
   await mkdir(join(modelPath, "frontend"))
   for (const file of ["config.json", "model.safetensors", "tokenizer.json", "codec.safetensors", "frontend/en_lexicon.tsv", "frontend/en_acronyms.txt", "frontend/zh_rare_tokens.json"]) await writeFile(join(modelPath, file), "synthetic")
-  const options = { python: process.env.TEST_PYTHON || "python3", modelPath, script: fileURLToPath(new URL("./fixtures/pocket-worker.py", import.meta.url)), timeoutMs: 2000, idleTimeoutMs: 5000, retryDelaysMs: [] }
-  try { await run(options) } finally { await stopPocket(); await rm(modelPath, { recursive: true, force: true }) }
+  const options = { python: process.env.TEST_PYTHON || "python3", modelPath, script: fileURLToPath(new URL("./fixtures/libra-worker.py", import.meta.url)), timeoutMs: 2000, idleTimeoutMs: 5000, retryDelaysMs: [] }
+  try { await run(options) } finally { await stopLibra(); await rm(modelPath, { recursive: true, force: true }) }
 }
 
 async function assertExited(modelPath) {
@@ -20,15 +20,28 @@ async function assertExited(modelPath) {
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" })
 }
 
+test("Libra keeps the historical shared state for compatible service reloads", async () => {
+  const state = globalThis[Symbol.for("opencode-to-speech.pocket-worker")]
+  const owner = Symbol("reload-compatibility")
+  assert.ok(state)
+  try {
+    retainLibra(owner)
+    assert.ok(state.owners.has(owner))
+  } finally {
+    await releaseLibra(owner)
+  }
+  assert.equal(state.owners.has(owner), false)
+})
+
 test("Libra reuses one offline, credential-free worker for successive WAVs", () => fixture(async (options) => {
-  const audio = await synthesizePocket(["Olá, mundo."], undefined, options)
+  const audio = await synthesizeLibra(["Olá, mundo."], undefined, options)
   assert.equal(audio.toString("ascii", 0, 4), "RIFF")
   assert.equal(audio.readUInt32LE(24), 24000)
   const pid = Number(await readFile(join(options.modelPath, "worker.pid"), "utf8"))
   process.kill(pid, 0)
-  assert.ok((await synthesizePocket(["Segunda leitura."], undefined, options)).length > 44)
+  assert.ok((await synthesizeLibra(["Segunda leitura."], undefined, options)).length > 44)
   assert.equal(Number(await readFile(join(options.modelPath, "worker.pid"), "utf8")), pid)
-  await stopPocket()
+  await stopLibra()
   await assertExited(options.modelPath)
 }))
 
@@ -38,18 +51,18 @@ test("Libra validates its complete local assets and reuses the offline worker", 
     await writeFile(join(options.modelPath, file), "synthetic")
   }
   const settings = { ...options, engine: "libra", style: "cheerful" }
-  assert.equal((await synthesizePocket(["Nina."], undefined, settings)).readUInt32LE(24), 24000)
+  assert.equal((await synthesizeLibra(["Nina."], undefined, settings)).readUInt32LE(24), 24000)
   const pid = await readFile(join(options.modelPath, "worker.pid"), "utf8")
   assert.equal(await readFile(join(options.modelPath, "style.txt"), "utf8"), "cheerful")
   assert.equal(await readFile(join(options.modelPath, "voice.txt"), "utf8"), "aliya")
-  await synthesizePocket(["Segunda leitura."], undefined, { ...settings, voice: "aliya", style: "documentary" })
+  await synthesizeLibra(["Segunda leitura."], undefined, { ...settings, voice: "aliya", style: "documentary" })
   assert.equal(await readFile(join(options.modelPath, "voice.txt"), "utf8"), "aliya")
   assert.equal(await readFile(join(options.modelPath, "style.txt"), "utf8"), "documentary")
   assert.equal(await readFile(join(options.modelPath, "worker.pid"), "utf8"), pid)
   await delay(150)
   process.kill(Number(pid), 0)
   await rm(join(options.modelPath, "codec.safetensors"))
-  await assert.rejects(synthesizePocket(["Sem codec."], undefined, settings), /Libra TTS ausente: codec/)
+  await assert.rejects(synthesizeLibra(["Sem codec."], undefined, settings), /Libra TTS ausente: codec/)
 }))
 
 async function libraFixture(run) {
@@ -63,42 +76,42 @@ async function libraFixture(run) {
 }
 
 test("separate location modules share Libra prewarm, worker and owner lifetime", () => libraFixture(async (options) => {
-  const other = await import("../src/pocket.ts?second-location")
+  const other = await import("../src/libra.ts?second-location")
   const firstOwner = Symbol("first")
   const secondOwner = Symbol("second")
   try {
     const firstWarm = warmLibra(firstOwner, options)
     assert.equal(other.warmLibra(secondOwner, options), firstWarm)
-    const audio = await other.synthesizePocket(["after prewarm"], undefined, options)
+    const audio = await other.synthesizeLibra(["after prewarm"], undefined, options)
     assert.equal(audio.toString("ascii", 0, 4), "RIFF")
     const pid = await readFile(join(options.modelPath, "worker.pid"), "utf8")
-    await releasePocket(firstOwner)
+    await releaseLibra(firstOwner)
     await delay(150)
     process.kill(Number(pid), 0)
-    await synthesizePocket(["same model"], undefined, options)
+    await synthesizeLibra(["same model"], undefined, options)
     assert.equal(await readFile(join(options.modelPath, "worker.pid"), "utf8"), pid)
-    await other.releasePocket(secondOwner)
+    await other.releaseLibra(secondOwner)
     await assertExited(options.modelPath)
   } finally {
-    await releasePocket(firstOwner)
-    await other.releasePocket(secondOwner)
+    await releaseLibra(firstOwner)
+    await other.releaseLibra(secondOwner)
   }
 }))
 
 test("global disable stops the shared Libra worker even with multiple locations", () => libraFixture(async (options) => {
-  const other = await import("../src/pocket.ts?disable-location")
+  const other = await import("../src/libra.ts?disable-location")
   const owner = Symbol("active")
   try {
     await warmLibra(owner, options)
-    await other.stopPocket()
+    await other.stopLibra()
     await assertExited(options.modelPath)
-  } finally { await releasePocket(owner) }
+  } finally { await releaseLibra(owner) }
 }))
 
 test("Libra streams PCM before completion, then reuses the resident worker", () => libraFixture(async (options) => {
   const chunks = []
   let completed = false
-  await synthesizePocket(["one complete text"], undefined, { ...options, onAudio: (pcm) => {
+  await synthesizeLibra(["one complete text"], undefined, { ...options, onAudio: (pcm) => {
     assert.equal(completed, false)
     chunks.push(pcm)
   } })
@@ -106,13 +119,13 @@ test("Libra streams PCM before completion, then reuses the resident worker", () 
   assert.equal(chunks.length, 2)
   assert.equal(Buffer.concat(chunks).length, 4800)
   const pid = await readFile(join(options.modelPath, "worker.pid"), "utf8")
-  await synthesizePocket(["buffered replay"], undefined, options)
+  await synthesizeLibra(["buffered replay"], undefined, options)
   assert.equal(await readFile(join(options.modelPath, "worker.pid"), "utf8"), pid)
 }))
 
 test("Libra forwards every synthesis parameter in buffered and streaming requests", () => libraFixture(async (options) => {
   for (const stream of [false, true]) {
-    await synthesizePocket(["parameter test"], undefined, { ...options, voice: "omar", lang: "en", style: "calm", pace: "slow", seed: 42, temperature: 0.7, gap: 0.6, ...(stream ? { onAudio: () => {} } : {}) })
+    await synthesizeLibra(["parameter test"], undefined, { ...options, voice: "omar", lang: "en", style: "calm", pace: "slow", seed: 42, temperature: 0.7, gap: 0.6, ...(stream ? { onAudio: () => {} } : {}) })
     const request = JSON.parse(await readFile(join(options.modelPath, "request.json"), "utf8"))
     for (const [key, value] of Object.entries({ voice: "omar", lang: "en", style: "calm", pace: "slow", seed: 42, temperature: 0.7, gap: 0.6, stream })) assert.equal(request[key], value)
   }
@@ -124,26 +137,26 @@ test("cancelled Libra generation replaces the shared worker only while enabled",
     await warmLibra(owner, options)
     const original = await readFile(join(options.modelPath, "worker.pid"), "utf8")
     const controller = new AbortController()
-    const pending = synthesizePocket(["hang"], controller.signal, options)
+    const pending = synthesizeLibra(["hang"], controller.signal, options)
     controller.abort()
     await assert.rejects(pending, /cancelada/)
     await warmLibra(owner, options)
     assert.notEqual(await readFile(join(options.modelPath, "worker.pid"), "utf8"), original)
-    await stopPocket()
+    await stopLibra()
     await assertExited(options.modelPath)
-  } finally { await releasePocket(owner) }
+  } finally { await releaseLibra(owner) }
 }))
 
 test("invalid streamed frames retire the worker and allow retry", () => libraFixture(async (options) => {
-  await assert.rejects(synthesizePocket(["invalid-stream"], undefined, { ...options, onAudio: () => {} }), /inválido/)
+  await assert.rejects(synthesizeLibra(["invalid-stream"], undefined, { ...options, onAudio: () => {} }), /inválido/)
   await assertExited(options.modelPath)
-  await synthesizePocket(["retry-stream"], undefined, { ...options, onAudio: () => {} })
+  await synthesizeLibra(["retry-stream"], undefined, { ...options, onAudio: () => {} })
 }))
 
 test("cancellation after first PCM frame never delivers later audio", () => libraFixture(async (options) => {
   const controller = new AbortController()
   let received = 0
-  await assert.rejects(synthesizePocket(["hang-stream"], controller.signal, { ...options, onAudio: () => {
+  await assert.rejects(synthesizeLibra(["hang-stream"], controller.signal, { ...options, onAudio: () => {
     received++
     controller.abort()
   } }), /cancelada/)
@@ -152,46 +165,46 @@ test("cancellation after first PCM frame never delivers later audio", () => libr
 }))
 
 test("worker failures and invalid output are explicit, without online fallback", () => fixture(async (options) => {
-  await assert.rejects(synthesizePocket(["fail"], undefined, options), /falha sintética/)
+  await assert.rejects(synthesizeLibra(["fail"], undefined, options), /falha sintética/)
   await assertExited(options.modelPath)
-  await assert.rejects(synthesizePocket(["invalid"], undefined, options), /áudio inválido/)
+  await assert.rejects(synthesizeLibra(["invalid"], undefined, options), /áudio inválido/)
   await assertExited(options.modelPath)
 }))
 
 test("deadline kills and reaps a stuck worker, allowing retry", () => fixture(async (options) => {
-  await assert.rejects(synthesizePocket(["hang"], undefined, { ...options, timeoutMs: 300 }), /demorou demais/)
+  await assert.rejects(synthesizeLibra(["hang"], undefined, { ...options, timeoutMs: 300 }), /demorou demais/)
   await assertExited(options.modelPath)
-  assert.ok((await synthesizePocket(["retry"], undefined, options)).length > 44)
+  assert.ok((await synthesizeLibra(["retry"], undefined, options)).length > 44)
 }))
 
 test("cancelling generation releases the model process", () => fixture(async (options) => {
   const controller = new AbortController()
-  const pending = synthesizePocket(["hang"], controller.signal, options)
+  const pending = synthesizeLibra(["hang"], controller.signal, options)
   const timer = setTimeout(() => controller.abort(), 300)
   try { await assert.rejects(pending, /cancelada/) } finally { clearTimeout(timer) }
   await assertExited(options.modelPath)
 }))
 
 test("unloading the plugin stops an active model process", () => fixture(async (options) => {
-  const pending = synthesizePocket(["hang"], undefined, options)
-  const timer = setTimeout(() => { void stopPocket() }, 300)
+  const pending = synthesizeLibra(["hang"], undefined, options)
+  const timer = setTimeout(() => { void stopLibra() }, 300)
   try { await assert.rejects(pending, /interrompida/) } finally { clearTimeout(timer) }
   await assertExited(options.modelPath)
 }))
 
 test("idle expiry reaps the worker, then a later request loads a new one", () => fixture(async (options) => {
-  await synthesizePocket(["first"], undefined, { ...options, idleTimeoutMs: 50 })
+  await synthesizeLibra(["first"], undefined, { ...options, idleTimeoutMs: 50 })
   const first = Number(await readFile(join(options.modelPath, "worker.pid"), "utf8"))
   await delay(150)
   await assertExited(options.modelPath)
-  await synthesizePocket(["second"], undefined, options)
+  await synthesizeLibra(["second"], undefined, options)
   assert.notEqual(Number(await readFile(join(options.modelPath, "worker.pid"), "utf8")), first)
 }))
 
 test("idle deadline restarts after each use and never interrupts active generation", () => fixture(async (options) => {
-  await synthesizePocket(["first"], undefined, { ...options, idleTimeoutMs: 100 })
+  await synthesizeLibra(["first"], undefined, { ...options, idleTimeoutMs: 100 })
   const pid = Number(await readFile(join(options.modelPath, "worker.pid"), "utf8"))
-  await synthesizePocket(["slow"], undefined, { ...options, idleTimeoutMs: 200 })
+  await synthesizeLibra(["slow"], undefined, { ...options, idleTimeoutMs: 200 })
   await delay(125)
   process.kill(pid, 0)
   await delay(175)
@@ -200,46 +213,46 @@ test("idle deadline restarts after each use and never interrupts active generati
 
 test("an abort after delivery does not unload the now-idle worker", () => fixture(async (options) => {
   const controller = new AbortController()
-  await synthesizePocket(["first"], controller.signal, options)
+  await synthesizeLibra(["first"], controller.signal, options)
   const pid = Number(await readFile(join(options.modelPath, "worker.pid"), "utf8"))
   controller.abort()
-  await synthesizePocket(["second"], undefined, options)
+  await synthesizeLibra(["second"], undefined, options)
   assert.equal(Number(await readFile(join(options.modelPath, "worker.pid"), "utf8")), pid)
 }))
 
 test("accepts fragmented frames and rejects oversized, truncated or missing output", () => fixture(async (options) => {
-  assert.ok((await synthesizePocket(["fragmented"], undefined, options)).length > 44)
+  assert.ok((await synthesizeLibra(["fragmented"], undefined, options)).length > 44)
   for (const mode of ["oversized", "truncated", "exit"]) {
-    await assert.rejects(synthesizePocket([mode], undefined, options), /inválido|não conseguiu/)
+    await assert.rejects(synthesizeLibra([mode], undefined, options), /inválido|não conseguiu/)
     await assertExited(options.modelPath)
   }
 }))
 
 test("changing worker configuration retires the idle process before loading another", () => fixture(async (options) => {
-  await synthesizePocket(["first"], undefined, options)
+  await synthesizeLibra(["first"], undefined, options)
   const pid = Number(await readFile(join(options.modelPath, "worker.pid"), "utf8"))
   await fixture(async (other) => {
-    await synthesizePocket(["second"], undefined, other)
+    await synthesizeLibra(["second"], undefined, other)
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" })
   })
 }))
 
 test("rejects missing local files, cancelled requests, empty input and concurrent loads", () => fixture(async (options) => {
-  await assert.rejects(synthesizePocket(["text"], undefined, { ...options, modelPath: join(options.modelPath, "missing") }), /ausente/)
-  await assert.rejects(synthesizePocket(["text"], AbortSignal.abort(), options))
-  await assert.rejects(synthesizePocket(["  "], undefined, options), /Não há texto/)
-  const pending = synthesizePocket(["hang"], undefined, { ...options, timeoutMs: 300 })
-  await assert.rejects(synthesizePocket(["second"], undefined, options), /outra leitura/)
+  await assert.rejects(synthesizeLibra(["text"], undefined, { ...options, modelPath: join(options.modelPath, "missing") }), /ausente/)
+  await assert.rejects(synthesizeLibra(["text"], AbortSignal.abort(), options))
+  await assert.rejects(synthesizeLibra(["  "], undefined, options), /Não há texto/)
+  const pending = synthesizeLibra(["hang"], undefined, { ...options, timeoutMs: 300 })
+  await assert.rejects(synthesizeLibra(["second"], undefined, options), /outra leitura/)
   await assert.rejects(pending, /demorou demais/)
 }))
 
 test("spawn failure clears the guard so a later valid request can run", () => fixture(async (options) => {
-  await assert.rejects(synthesizePocket(["text"], undefined, { ...options, python: options.modelPath }), /iniciar/)
-  assert.ok((await synthesizePocket(["retry"], undefined, options)).length > 44)
+  await assert.rejects(synthesizeLibra(["text"], undefined, { ...options, python: options.modelPath }), /iniciar/)
+  assert.ok((await synthesizeLibra(["retry"], undefined, options)).length > 44)
 }))
 
 test("transient Libra failure restarts the worker and retries the same request by default", () => libraFixture(async (options) => {
-  const audio = await synthesizePocket(["retry-once"], undefined, { ...options, retryDelaysMs: undefined })
+  const audio = await synthesizeLibra(["retry-once"], undefined, { ...options, retryDelaysMs: undefined })
   assert.equal(audio.toString("ascii", 0, 4), "RIFF")
   assert.equal(await readFile(join(options.modelPath, "worker.starts"), "utf8"), "2")
   const request = JSON.parse(await readFile(join(options.modelPath, "request.json"), "utf8"))
@@ -248,7 +261,7 @@ test("transient Libra failure restarts the worker and retries the same request b
 
 test("stream retries resume after delivered samples even when frame boundaries change", () => libraFixture(async (options) => {
   const frames = []
-  await synthesizePocket(["retry-partial-stream"], undefined, { ...options, retryDelaysMs: [10, 20, 30], onAudio: (pcm) => frames.push(pcm) })
+  await synthesizeLibra(["retry-partial-stream"], undefined, { ...options, retryDelaysMs: [10, 20, 30], onAudio: (pcm) => frames.push(pcm) })
   assert.deepEqual(frames.map((pcm) => pcm.length), [200, 200, 4400])
   const expected = Buffer.alloc(4800)
   for (let index = 0; index < expected.length; index += 2) expected.writeInt16LE(1, index)
@@ -257,43 +270,43 @@ test("stream retries resume after delivered samples even when frame boundaries c
 
 test("failure after all PCM but before EOF retries without duplicate audio", () => libraFixture(async (options) => {
   let bytes = 0
-  await synthesizePocket(["retry-eof"], undefined, { ...options, retryDelaysMs: [10], onAudio: (pcm) => { bytes += pcm.length } })
+  await synthesizeLibra(["retry-eof"], undefined, { ...options, retryDelaysMs: [10], onAudio: (pcm) => { bytes += pcm.length } })
   assert.equal(bytes, 4800)
   assert.equal(await readFile(join(options.modelPath, "worker.starts"), "utf8"), "2")
 }))
 
 test("persistent failures stop after the configured retry budget", () => libraFixture(async (options) => {
-  await assert.rejects(synthesizePocket(["retry-always"], undefined, { ...options, retryDelaysMs: [10, 20, 30] }), /falha transitória/)
+  await assert.rejects(synthesizeLibra(["retry-always"], undefined, { ...options, retryDelaysMs: [10, 20, 30] }), /falha transitória/)
   assert.equal(await readFile(join(options.modelPath, "worker.starts"), "utf8"), "4")
   await assertExited(options.modelPath)
 }))
 
 for (const stop of [false, true]) test(`${stop ? "shutdown" : "abort"} interrupts retry backoff without restarting the worker`, () => libraFixture(async (options) => {
   const controller = new AbortController()
-  const pending = synthesizePocket(["retry-always"], controller.signal, { ...options, retryDelaysMs: [5000] })
+  const pending = synthesizeLibra(["retry-always"], controller.signal, { ...options, retryDelaysMs: [5000] })
   const rejected = assert.rejects(pending, stop ? /interrompida/ : /abort/i)
   // Wait for the first worker to fail and enter backoff, not for a fixed startup time.
   for (let index = 0; index < 100; index++) {
     try { await readFile(join(options.modelPath, "retry.attempts")); break } catch { await delay(10) }
   }
   await delay(100)
-  if (stop) await stopPocket()
+  if (stop) await stopLibra()
   else controller.abort()
   await rejected
   assert.equal(await readFile(join(options.modelPath, "worker.starts"), "utf8"), "1")
 }))
 
 test("audio consumer errors are not retried", () => libraFixture(async (options) => {
-  await assert.rejects(synthesizePocket(["consumer"], undefined, {
+  await assert.rejects(synthesizeLibra(["consumer"], undefined, {
     ...options, retryDelaysMs: [10, 20, 30], onAudio: () => { throw new Error("consumer failed") },
   }), /consumer failed/)
   assert.equal(await readFile(join(options.modelPath, "worker.starts"), "utf8"), "1")
 }))
 
 test("retry works when another location created the shared worker", () => libraFixture(async (options) => {
-  await synthesizePocket(["first location"], undefined, options)
-  const other = await import("../src/pocket.ts?retry-location")
-  const audio = await other.synthesizePocket(["retry-once"], undefined, { ...options, retryDelaysMs: [10] })
+  await synthesizeLibra(["first location"], undefined, options)
+  const other = await import("../src/libra.ts?retry-location")
+  const audio = await other.synthesizeLibra(["retry-once"], undefined, { ...options, retryDelaysMs: [10] })
   assert.equal(audio.toString("ascii", 0, 4), "RIFF")
   assert.equal(await readFile(join(options.modelPath, "worker.starts"), "utf8"), "2")
 }))

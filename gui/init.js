@@ -2669,7 +2669,7 @@ function createSettingsPage(ctx, rt) {
         row(
           "tts-engine",
           "Engine",
-          "Selecione Kokoro para escolher uma voz local em portugu\xEAs brasileiro na lista abaixo.",
+          "Libra TTS: s\xEDntese local e offline. Escolha a voz e o estilo abaixo.",
           settingsSelect({
             key: "tts-engine-select",
             options: engineOptions,

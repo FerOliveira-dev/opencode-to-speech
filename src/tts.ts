@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { marked, type Token } from "marked"
 import { initSync } from "../tools/tts-normalize/tts_normalize.js"
-import { synthesizePocket } from "./pocket"
+import { synthesizeLibra } from "./libra"
 import type { TtsSettings } from "./settings"
 import { withAbbreviationsProtected, applyBeforeNormalization, applyInlinePhrases, applySpeechRules, applySpellingRules, expandOperatorSeparators, expandSymbols, expandUnits, normalizeStandaloneNumbers, spellLoneLetters, splitCamelWords } from "./speech/index"
 import { expandContextualNumbers } from "./speech/context"
@@ -241,7 +241,7 @@ export function splitForSpeech(text: string, maxChars = 320, language = "pt-BR")
 }
 
 export async function synthesize(text: string, tts: TtsSettings, signal?: AbortSignal): Promise<Buffer> {
-  return synthesizePocket([cleanForSpeech(text, tts.libraLanguage ?? "")], signal, { engine: "libra", voice: tts.voice, style: tts.libraStyle, lang: tts.libraLanguage, pace: tts.libraPace, seed: tts.libraSeed, temperature: tts.libraTemperature, gap: tts.libraGap })
+  return synthesizeLibra([cleanForSpeech(text, tts.libraLanguage ?? "")], signal, { engine: "libra", voice: tts.voice, style: tts.libraStyle, lang: tts.libraLanguage, pace: tts.libraPace, seed: tts.libraSeed, temperature: tts.libraTemperature, gap: tts.libraGap })
 }
 
 export async function streamSpeech(text: string, tts: TtsSettings, write: (chunk: Buffer) => void, signal?: AbortSignal): Promise<void> {
@@ -251,7 +251,7 @@ export async function streamSpeech(text: string, tts: TtsSettings, write: (chunk
 /** Server-prepared blocks have already passed through normalization exactly once. */
 export async function streamPreparedSpeech(text: string, tts: TtsSettings, write: (chunk: Buffer) => void, signal?: AbortSignal, format?: "wav"): Promise<void> {
   let started = false
-  await synthesizePocket([text], signal, {
+  await synthesizeLibra([text], signal, {
     engine: "libra", voice: tts.voice, style: tts.libraStyle, lang: tts.libraLanguage, pace: tts.libraPace, seed: tts.libraSeed, temperature: tts.libraTemperature, gap: tts.libraGap,
     onAudio: (pcm) => {
       if (format === "wav") {

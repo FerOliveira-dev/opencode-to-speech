@@ -188,7 +188,7 @@ test("caminhos viram palavras, sem símbolo nenhum", () => {
 })
 
 test("pontuação ao redor do caminho é preservada", () => {
-  assert.equal(expandSymbols("Arquivos tts.ts, pocket.ts e voice.ts."), "Arquivos tts, pocket e voice.")
+  assert.equal(expandSymbols("Arquivos tts.ts, libra.ts e voice.ts."), "Arquivos tts, libra e voice.")
   assert.equal(expandSymbols("(veja src/tts.ts)"), "(veja tts)")
 })
 

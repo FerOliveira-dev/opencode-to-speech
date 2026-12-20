@@ -201,8 +201,8 @@ test("repeated ASCII and Unicode comparisons all reach speech in the inline exam
 
 test("paths are spoken as words, English terms keep their hint", () => {
   assert.equal(
-    cleanForSpeech("Arquivos `src/tts.ts`, `src/pocket.ts` e `src/voice.ts` revisados."),
-    "Arquivos tts, pocket e voice revisados.",
+    cleanForSpeech("Arquivos `src/tts.ts`, `src/libra.ts` e `src/voice.ts` revisados."),
+    "Arquivos tts, libra e voice revisados.",
   )
   assert.equal(cleanForSpeech("Salvei em ~/Downloads/sample.wav. Pode ouvir."), "Salvei em sample. Pode ouvir.")
   assert.equal(cleanForSpeech("Está na branch fix/manual-sync, sem deploy."), "Está na bréntch fix manual sínc, sem diplói.")
@@ -225,7 +225,7 @@ test("dotfiles are spoken by name only, directories and the leading dot are sile
 test("directories keep only the last segment, files keep only the name", () => {
   assert.equal(cleanForSpeech("/var/www/html"), "html")
   assert.equal(cleanForSpeech("/usr/local/bin/node"), "nôde")
-  assert.equal(cleanForSpeech("/home/fernando/Projetos/opencode-plugin-voice"), "opencode plâguin voice")
+  assert.equal(cleanForSpeech("/home/user/projects/voice-app"), "voice app")
   assert.equal(cleanForSpeech("/var/www/html/index.html"), "index")
   assert.equal(cleanForSpeech("src/userProfile.tsx"), "user Profile")
   assert.equal(cleanForSpeech("~/.config/opencode/opencode.json"), "opencode")

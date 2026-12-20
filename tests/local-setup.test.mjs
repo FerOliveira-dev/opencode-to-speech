@@ -233,6 +233,7 @@ for (const scenario of ["updated", "hidden-lock", "malformed-lock", "stale", "wr
       const cache = join(root, "cache with spaces")
       const log = join(root, "calls")
       writeFileSync(join(bin, "opencode"), `#!/bin/sh
+if [ "$1" = "--version" ]; then printf '2.6.6\\n'; exit 0; fi
 printf '%s %s' "$1" "$2" >> "$MOCK_LOG"
 if [ -n "$3" ]; then printf ' %s' "$3" >> "$MOCK_LOG"; fi
 printf '\\n' >> "$MOCK_LOG"

@@ -29,7 +29,7 @@ try {
 
 try {
   const voices = await client.rpc(Voice).listVoices({});
-  check("rpc listVoices", Array.isArray(voices?.voices) && voices.voices.length > 50, `${voices?.voices?.length} voices`);
+  check("rpc listVoices", Array.isArray(voices?.voices) && voices.voices.length === 8, `${voices?.voices?.length} voices`);
 } catch (e) {
   check("rpc listVoices", false, String(e).slice(0, 200));
 }
@@ -58,7 +58,7 @@ try {
 
 try {
   const first = await client.rpc(Voice).speakChunk({ text: "Primeira frase do teste de streaming." });
-  check("rpc speakChunk", (first?.audioBase64?.length ?? 0) > 1000 && first?.mimeType === "audio/mpeg", `b64len=${first?.audioBase64?.length}`);
+  check("rpc speakChunk", (first?.audioBase64?.length ?? 0) > 1000 && first?.mimeType === "audio/wav", `b64len=${first?.audioBase64?.length}`);
   const again = await client.rpc(Voice).speakChunk({ text: "Primeira frase do teste de streaming." });
   check("rpc speakChunk cache", again?.audioBase64 === first?.audioBase64);
 } catch (e) {

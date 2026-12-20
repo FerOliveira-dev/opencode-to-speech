@@ -34,7 +34,7 @@ A ala Apple tinha Mac, MacBook, iMac, iPhone e iPad. Ao lado estavam Apple Watch
 
 Miguel abriu o git, revisou o gitignore, entrou na venv e comparou a branch de trabalho com main. Antes do deploy, fez commit, push e pull. Para evitar um conflito, discutiu merge e rebase, examinou diff e preparou um patch. Conferiu path e paths, iniciou sync e salvou um draft.
 
-O lint e o build passaram, mas o debug revelou um bug. A release anterior e as releases de teste tinham uma feature controlada por flag. Se algo desse errado, havia rollback e fallback. O registro dizia: “executei o procedimento; depois reexecutei a verificação”.
+O lint e o build passaram, mas o debug revelou um bug. A release anterior e as releases de teste tinham uma feature controlada por flag. Se algo desse errado, havia rollback e fallback. A instrução dizia “execute o procedimento”. O registro dizia: “executei o procedimento; depois reexecutei a verificação”.
 
 Ela repetiu os comandos `git diff --check`, `programa --help` e `programa --dry-run`. Em seguida escreveu os mesmos comandos sem crases: git diff --check, programa --help e programa --dry-run. Comparou ainda `-check`, `--CHECK`, `--html`, `--xyz`, `--dry-run`, `--check-help`, `--help_check`, `--GPU`, `--eth0` e `--job42`. O conteúdo deveria manter suas regras de pronúncia, sem anunciar os hífens das opções e sem soletrar uma palavra só por estar depois deles.
 

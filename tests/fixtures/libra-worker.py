@@ -10,7 +10,7 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--model", type=Path, required=True)
-parser.add_argument("--engine", choices=["libra", "tiny-voca", "paradee"])
+parser.add_argument("--engine", choices=["libra"])
 args = parser.parse_args()
 (args.model / "worker.pid").write_text(str(os.getpid()))
 starts = args.model / "worker.starts"
@@ -71,7 +71,7 @@ for line in sys.stdin:
     if mode == "slow":
         time.sleep(0.25)
     if mode == "fail":
-        print("POCKET_ERROR: falha sintética", file=sys.stderr)
+        print("VOICE_ERROR: falha sintética", file=sys.stderr)
         sys.exit(1)
     if mode == "invalid":
         sys.stdout.buffer.write(struct.pack("<I", 100) + b"x" * 100)

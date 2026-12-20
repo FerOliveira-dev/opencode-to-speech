@@ -29,8 +29,8 @@ test("the server normalizes a raw block once, skips silent Markdown and streams 
       const { createServer, randomUUID, cleanForSpeech, streamPreparedSpeech } = globalThis.__blockPreparation;
       const Plugin = { define: (definition) => definition };
       const Voice = {};
-      const retainPocket = () => {};
-      const releasePocket = async () => {};
+      const retainLibra = () => {};
+      const releaseLibra = async () => {};
       const stopWhisper = async () => {};
       const warmLibra = async () => {};
       const loadSettings = async () => ({enabled:true,tts:{engine:"libra",libraLanguage:"pt"},stt:{provider:"local"}});

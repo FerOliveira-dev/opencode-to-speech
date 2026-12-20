@@ -22,8 +22,10 @@
     "voice",
     "speech",
     "text-to-speech",
-    "edge-tts",
-    "kitsune"
+    "libra-tts",
+    "whisper",
+    "pt-br",
+    "offline"
   ],
   "engines": {
     "node": ">=20"
@@ -46,7 +48,7 @@
   ],
   "scripts": {
     "test:reliability": "node --test tests/reliability.test.mjs",
-    "test:pocket": "node --test tests/pocket.test.mjs",
+    "test:libra": "node --test tests/libra.test.mjs",
     "test:auto-read": "node --test tests/auto-read.test.mjs",
     "test:speech-queue": "node --test tests/speech-queue.test.mjs",
     "build:dist": "vite build",
