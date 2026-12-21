@@ -73,6 +73,15 @@ const setupStatus = { type: "object", properties: { supported: { type: "boolean"
 export const Voice = Rpc.define({
   id: "opencode-to-speech.rpc",
   methods: {
+    playbackRuntime: {
+      input: empty,
+      output: {
+        type: "object",
+        properties: { platform: { type: "string" }, program: { type: "string" }, script: { type: "string" } },
+        required: ["platform", "program", "script"],
+        additionalProperties: false,
+      },
+    },
     assistantTurn: {
       input: {
         type: "object",

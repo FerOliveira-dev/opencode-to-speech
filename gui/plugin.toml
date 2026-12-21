@@ -4,4 +4,4 @@ version = "0.2.0"
 contract = "1.22"
 description = "Local dictation and streaming read-aloud for OpenCode, with Libra TTS and PT-BR normalization."
 entry = "init.js"
-capabilities = ["server-write", "microphone"]
+capabilities = ["server-write", "microphone", "process"]

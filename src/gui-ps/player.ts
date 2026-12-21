@@ -1,10 +1,10 @@
 // @ts-nocheck
-// Read-aloud player on top of the host's Audio clip playback. The sidecar
-// splits text into chunks and synthesizes each one; this module plays them in
-// sequence with pause, resume and stop.
+// Read-aloud state over a host-supervised incremental PCM output helper.
+// Blocks are synthesized and streamed in sequence with pause, resume and stop.
 
 import { errorMessage, type Runtime } from "./core"
 import { speechBlocks } from "../speech/blocks"
+import { createPcmPlayback } from "./pcm-player"
 
 export type PlayerPhase = "idle" | "planning" | "speaking" | "paused" | "error"
 
@@ -52,7 +52,7 @@ function makeBars(seed: string): number[] {
 }
 
 export function createPlayer(rt: Runtime): Player {
-  const S = rt.S
+  const pcm = createPcmPlayback(rt)
   const state: PlayerState = {
     phase: "idle",
     source: null,
@@ -112,9 +112,9 @@ export function createPlayer(rt: Runtime): Player {
     held = value
     if (held) {
       heldAt = Date.now()
-      if (state.phase === "speaking") {
+      if (state.phase !== "idle" && state.phase !== "error") {
         try {
-          S.Audio.Pause()
+          pcm.pause(true)
         } catch {
           // ignore
         }
@@ -127,9 +127,9 @@ export function createPlayer(rt: Runtime): Player {
       if (startedAt && state.phase !== "idle") startedAt += pausedFor
     }
     releaseHold()
-    if (state.phase === "speaking") {
+    if (state.phase !== "idle" && state.phase !== "error") {
       try {
-        S.Audio.Resume()
+        pcm.pause(state.phase === "paused")
       } catch {
         // ignore
       }
@@ -162,7 +162,8 @@ export function createPlayer(rt: Runtime): Player {
       // ignore
     }
     try {
-      S.Audio.Stop()
+      pcm.stop()
+      pcm.pause(held)
     } catch {
       // ignore
     }
@@ -187,7 +188,7 @@ export function createPlayer(rt: Runtime): Player {
       state.phase = "paused"
       pausedAt = Date.now()
       try {
-        S.Audio.Pause()
+        pcm.pause(true)
       } catch {
         // ignore
       }
@@ -200,7 +201,7 @@ export function createPlayer(rt: Runtime): Player {
       pausedAt = 0
       startedAt = Date.now() - (state.elapsed - elapsedBase) * 1000
       try {
-        S.Audio.Resume()
+        pcm.pause(held)
       } catch {
         // ignore
       }
@@ -212,7 +213,7 @@ export function createPlayer(rt: Runtime): Player {
     await waitHold()
     await cancelling
     if (gen !== generation || signal.aborted) return
-    const prepared = await rt.rpc("speakPrepare", { text, format: "wav" }, { timeout: 20 })
+    const prepared = await pcm.prepare(text)
     if (gen !== generation || signal.aborted) {
       if (prepared?.id) await rt.rpc("speakCancel", { id: prepared.id })
       return
@@ -225,23 +226,17 @@ export function createPlayer(rt: Runtime): Player {
     try {
       await waitHold()
       if (gen !== generation || signal.aborted) return
-      const started = Date.now()
-      state.phase = "speaking"
-      startedAt = started
-      tick(gen)
-      rt.refresh()
-      const playback = S.Audio.PlayFileAsync(prepared.url, { volume })
-      if (held) {
-        try {
-          S.Audio.Pause()
-        } catch {
-          // ignore
-        }
-      }
-      const completed = await playback
+      let started = 0
+      await pcm.play(prepared.url, volume, () => {
+        if (gen !== generation || signal.aborted) return
+        started = Date.now()
+        state.phase = "speaking"
+        startedAt = started
+        tick(gen)
+        rt.refresh()
+      })
       if (gen !== generation || signal.aborted) return
-      if (!completed) throw new Error("O player nativo não conseguiu reproduzir o streaming de áudio.")
-      elapsedBase += (Date.now() - started) / 1000
+      if (started) elapsedBase += (Date.now() - started) / 1000
       state.elapsed = elapsedBase
       rt.refresh()
     } finally {

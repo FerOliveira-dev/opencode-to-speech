@@ -28,6 +28,12 @@ the original authorship or third-party licensing obligations.
 - `src/whisper.ts` and `src/whisper-runtime.ts` manage local dictation;
   `src/stt.ts` handles the optional transcription servers.
 - `src/gui-ps/` builds the native desktop entry `gui/init.js`.
+- Native macOS reading uses `tools/libra-local/play-stream.py`, a desktop-supervised
+  helper feeding incremental PCM16 to Audio Queue. It opens the stream once and
+  starts output before synthesis finishes, without buffering a complete WAV.
+  Its eight 100 ms output buffers are bounded; pause/resume and cancellation
+  control the same helper. Only macOS selects this backend; Linux retains its
+  existing native WAV URL playback. Libra/CUDA and Whisper are unchanged.
 - `src/gui/` builds the separate experimental web GUI in `dist/gui-experimental.cjs`.
 - `setup.sh` and `tools/voice-setup-cli/` prepare language runtimes and models.
 

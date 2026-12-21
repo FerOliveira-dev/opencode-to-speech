@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { runInNewContext } from "node:vm"
 import { build } from "esbuild"
+import { readFileSync } from "node:fs"
 
 const bundle = await build({
   entryPoints: ["src/gui-ps/player.ts"], bundle: true, platform: "node", format: "cjs",
@@ -9,7 +10,12 @@ const bundle = await build({
 })
 const flush = () => new Promise(setImmediate)
 
-function fixture() {
+test("the shipped desktop manifest declares the supervised PCM process capability", () => {
+  const manifest = readFileSync(new URL("../gui/plugin.toml", import.meta.url), "utf8")
+  assert.match(manifest, /^capabilities\s*=\s*\[[^\]\n]*"process"[^\]\n]*\]/m)
+})
+
+function fixture(platform = "darwin") {
   const module = { exports: {} }
   runInNewContext(bundle.outputFiles[0].text, {
     module, exports: module.exports, require: () => ({}), AbortController,
@@ -18,6 +24,7 @@ function fixture() {
   const calls = []
   const errors = []
   let endPlayback
+  let notify
   const rt = {
     settings: { tts: { volume: 90 } }, refresh() {},
     toastError: (message) => errors.push(message),
@@ -25,35 +32,98 @@ function fixture() {
       calls.push({ method, input })
       if (method === "speakPrepare") return { id: "stream", url: "http://127.0.0.1/voice?token=test" }
       if (method === "speakCancel") return {}
+      if (method === "playbackRuntime") return { platform, program: "/python", script: "/play-stream.py" }
       throw new Error(`Unexpected buffered RPC: ${method}`)
     },
-    S: { Audio: {
+    S: { Process: { Spawn: (spec) => {
+      calls.push({ method: "spawn-pcm", spec })
+      const done = new Promise(resolve => { endPlayback = resolve })
+      return {
+        Output: { Connect(fn) { notify = fn; return { Disconnect() {} } } },
+        WaitAsync: () => done,
+        Write: (line) => { calls.push({ method: "control", input: JSON.parse(line) }); return true },
+        Kill: () => endPlayback({ killed: true }),
+      }
+    } }, Audio: {
       PlayFileAsync: (url, options) => {
+        if (platform === "darwin") throw new Error("Must not use a media URL player on macOS")
         calls.push({ method: "play-url", url, options })
-        return new Promise((resolve) => { endPlayback = resolve })
+        return new Promise(resolve => { endPlayback = resolve })
       },
       PlayBytesAsync: () => { throw new Error("Must not buffer an audio file in the GUI") },
-      Stop: () => endPlayback?.(false), Pause() {}, Resume() {},
+      Stop: () => { calls.push({ method: "native-stop" }); endPlayback?.(false) },
+      Pause: () => calls.push({ method: "native-pause" }),
+      Resume: () => calls.push({ method: "native-resume" }),
     } },
   }
-  return { player: module.exports.createPlayer(rt), calls, errors, finish: (ok = true) => endPlayback(ok) }
+  return { player: module.exports.createPlayer(rt), calls, errors,
+    start: () => notify("stdout", JSON.stringify({ event: "started" })),
+    finish: (ok = true) => {
+      if (platform !== "darwin") { endPlayback(ok); return }
+      notify("stdout", JSON.stringify(ok ? { event: "completed" } : { event: "error", message: "Falha no streaming PCM" })); endPlayback({ code: ok ? 0 : 1 })
+    },
+  }
 }
 
-test("desktop read-aloud opens the native stream URL without speakPlan or Base64 audio", async () => {
-  const { player, calls, errors, finish } = fixture()
+test("desktop starts PCM playback before synthesis completes without WAV buffering", async () => {
+  const { player, calls, errors, start, finish } = fixture()
   const playing = player.play("Primeiro bloco.")
   await flush()
-  assert.equal(calls[0].method, "speakPrepare")
-  assert.equal(calls[0].input.format, "wav")
-  assert.equal(calls[0].input.text, "Primeiro bloco.")
-  assert.equal(calls[1].method, "play-url")
-  assert.equal(calls[1].options.volume, 0.9)
+  const prepare = calls.find(call => call.method === "speakPrepare")
+  assert.equal(prepare.input.format, undefined)
+  assert.equal(prepare.input.text, "Primeiro bloco.")
+  const spawn = calls.find(call => call.method === "spawn-pcm")
+  assert.equal(spawn.spec.args[2], "0.9")
+  assert.equal(spawn.spec.keepStdin, true)
+  assert.equal(player.state.phase, "planning")
+  start()
   assert.equal(player.state.phase, "speaking")
   finish()
   await playing
-  assert.equal(calls[2].method, "speakCancel")
+  assert.equal(calls.at(-1).method, "speakCancel")
   assert.equal(player.state.phase, "idle")
   assert.deepEqual(errors, [])
+})
+
+test("Linux keeps native WAV streaming and never starts the macOS PCM helper", async () => {
+  const { player, calls, errors, finish } = fixture("linux")
+  const playing = player.play("Primeiro bloco.")
+  await flush()
+  assert.equal(calls.find(call => call.method === "speakPrepare").input.format, "wav")
+  assert.equal(calls.find(call => call.method === "play-url").options.volume, 0.9)
+  assert.ok(!calls.some(call => call.method === "spawn-pcm"))
+  assert.equal(player.state.phase, "speaking")
+  player.togglePause()
+  assert.equal(calls.at(-1).method, "native-pause")
+  player.togglePause()
+  assert.equal(calls.at(-1).method, "native-resume")
+  finish()
+  await playing
+  assert.equal(player.state.phase, "idle")
+  assert.deepEqual(errors, [])
+})
+
+test("Linux stop releases native playback and cancels its server stream", async () => {
+  const { player, calls, errors } = fixture("linux")
+  const playing = player.play("Um bloco.")
+  await flush()
+  player.stop()
+  await playing
+  assert.ok(calls.some(call => call.method === "native-stop"))
+  assert.equal(calls.filter(call => call.method === "speakCancel").length, 1)
+  assert.ok(!calls.some(call => call.method === "spawn-pcm"))
+  assert.deepEqual(errors, [])
+})
+
+test("Linux native streaming failure stays visible without PCM fallback", async () => {
+  const { player, calls, errors, finish } = fixture("linux")
+  const playing = player.play("Um bloco.")
+  await flush()
+  finish(false)
+  await playing
+  assert.equal(player.state.phase, "error")
+  assert.match(errors[0], /player nativo/)
+  assert.ok(!calls.some(call => call.method === "spawn-pcm"))
 })
 
 test("stop cancels the native stream and releases its server request", async () => {
@@ -73,7 +143,35 @@ test("a native streaming failure is visible and does not silently replay buffere
   await flush()
   finish(false)
   await playing
-  assert.equal(calls.filter((call) => call.method === "play-url").length, 1)
+  assert.equal(calls.filter((call) => call.method === "spawn-pcm").length, 1)
   assert.equal(player.state.phase, "error")
   assert.match(errors[0], /streaming/)
+})
+
+test("pause, resume and dictation hold control the same streaming process", async () => {
+  const { player, calls, start, finish } = fixture()
+  const playing = player.play("Um bloco.")
+  await flush()
+  start()
+  player.togglePause()
+  player.hold(true)
+  player.hold(false)
+  assert.equal(calls.at(-1).input.command, "pause")
+  player.togglePause()
+  assert.equal(calls.at(-1).input.command, "resume")
+  finish()
+  await playing
+})
+
+test("dictation hold during synthesis preparation pauses PCM output before its first samples", async () => {
+  const { player, calls, finish } = fixture()
+  const playing = player.play("Um bloco.")
+  await flush()
+  assert.equal(player.state.phase, "planning")
+  player.hold(true)
+  assert.equal(calls.at(-1).input.command, "pause")
+  player.hold(false)
+  assert.equal(calls.at(-1).input.command, "resume")
+  finish()
+  await playing
 })

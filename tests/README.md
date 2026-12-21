@@ -1,5 +1,19 @@
 # Tests & probes
 
+## Native streaming PCM output (macOS)
+
+Run `VOICE_NATIVE_PCM_TEST=1 node --test tests/native-pcm.test.mjs` on a Mac with
+the managed Libra Python environment installed. `VOICE_NATIVE_PYTHON` can select
+another Python executable. These tests use real Audio Queue output at zero volume
+with synthetic PCM, and assert playback starts before the HTTP stream ends,
+pause/resume succeeds, cancellation terminates promptly, and truncated frames fail.
+They skip by default and do not establish real Libra inference or desktop UI wiring.
+`tests/gui-ps-player.test.mjs` separately checks the native GUI's process protocol
+and prevents fallback to complete WAVs or the media URL player on macOS.
+It also verifies Linux retains WAV URL streaming and native pause/resume/stop,
+without launching the macOS helper. Linux checks use host doubles; they do not
+prove actual playback on Linux hardware.
+
 ## Installer regression tests
 
 From a checkout, provision only the language runtimes and explicit installer

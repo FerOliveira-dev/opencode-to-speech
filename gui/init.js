@@ -1282,6 +1282,105 @@ function needsDocumentContext(source) {
   return tags.length > 0;
 }
 
+// src/gui-ps/pcm-player.ts
+function createPcmPlayback(rt) {
+  let process = null;
+  let runtime;
+  let paused = false;
+  let generation = 0;
+  let nativeActive = false;
+  async function prepare(text) {
+    runtime ??= await rt.rpc("playbackRuntime");
+    return rt.rpc("speakPrepare", runtime.platform === "darwin" ? { text } : { text, format: "wav" }, { timeout: 20 });
+  }
+  function stop() {
+    generation++;
+    if (nativeActive) {
+      nativeActive = false;
+      rt.S.Audio.Stop();
+    }
+    const current = process;
+    process = null;
+    if (current) {
+      try {
+        current.Write(JSON.stringify({ command: "stop" }) + "\n");
+      } catch {
+      }
+      try {
+        current.Kill();
+      } catch {
+      }
+    }
+  }
+  function pause(value) {
+    paused = value;
+    if (nativeActive) {
+      if (value) rt.S.Audio.Pause();
+      else rt.S.Audio.Resume();
+    }
+    if (process && !process.Write(JSON.stringify({ command: value ? "pause" : "resume" }) + "\n")) {
+      throw new Error("N\xE3o foi poss\xEDvel controlar o player PCM.");
+    }
+  }
+  async function play(url, volume, onStarted) {
+    const gen = ++generation;
+    runtime ??= await rt.rpc("playbackRuntime");
+    if (gen !== generation) return;
+    if (runtime.platform !== "darwin") {
+      nativeActive = true;
+      try {
+        const playback = rt.S.Audio.PlayFileAsync(url, { volume });
+        onStarted();
+        if (paused) rt.S.Audio.Pause();
+        const completed = await playback;
+        if (gen === generation && !completed) throw new Error("O player nativo n\xE3o conseguiu reproduzir o streaming de \xE1udio.");
+      } finally {
+        if (gen === generation) nativeActive = false;
+      }
+      return;
+    }
+    if (!rt.S.Process?.Spawn) throw new Error("O OpenCode n\xE3o disponibilizou o processo supervisionado de \xE1udio.");
+    const current = rt.S.Process.Spawn({
+      program: runtime.program,
+      args: [runtime.script, url, String(volume)],
+      keepStdin: true
+    });
+    process = current;
+    let complete = false;
+    let failure = "";
+    let started = false;
+    const output = current.Output.Connect((_stream, line) => {
+      if (gen !== generation) return;
+      try {
+        const event = JSON.parse(line);
+        if (event.event === "started" && !started) {
+          started = true;
+          onStarted();
+        }
+        if (event.event === "completed") complete = true;
+        if (event.event === "error") failure = event.message || "Falha no player PCM.";
+      } catch {
+      }
+    });
+    try {
+      if (paused) pause(true);
+      const exit = await current.WaitAsync();
+      if (gen !== generation) return;
+      if (!complete || exit.code !== 0) throw new Error(failure || exit.error || `O player PCM terminou sem concluir o \xE1udio (${exit.code ?? "sem c\xF3digo"}).`);
+    } catch (error) {
+      if (gen === generation) throw new Error(errorMessage(error));
+    } finally {
+      output.Disconnect();
+      if (process === current) process = null;
+      try {
+        current.Kill();
+      } catch {
+      }
+    }
+  }
+  return { prepare, play, stop, pause };
+}
+
 // src/gui-ps/player.ts
 function makeBars(seed) {
   let hash = 2166136261;
@@ -1297,7 +1396,7 @@ function makeBars(seed) {
   return bars;
 }
 function createPlayer(rt) {
-  const S = rt.S;
+  const pcm = createPcmPlayback(rt);
   const state = {
     phase: "idle",
     source: null,
@@ -1353,9 +1452,9 @@ function createPlayer(rt) {
     held = value;
     if (held) {
       heldAt = Date.now();
-      if (state.phase === "speaking") {
+      if (state.phase !== "idle" && state.phase !== "error") {
         try {
-          S.Audio.Pause();
+          pcm.pause(true);
         } catch {
         }
       }
@@ -1367,9 +1466,9 @@ function createPlayer(rt) {
       if (startedAt && state.phase !== "idle") startedAt += pausedFor;
     }
     releaseHold();
-    if (state.phase === "speaking") {
+    if (state.phase !== "idle" && state.phase !== "error") {
       try {
-        S.Audio.Resume();
+        pcm.pause(state.phase === "paused");
       } catch {
       }
     }
@@ -1398,7 +1497,8 @@ function createPlayer(rt) {
     } catch {
     }
     try {
-      S.Audio.Stop();
+      pcm.stop();
+      pcm.pause(held);
     } catch {
     }
     reset();
@@ -1420,7 +1520,7 @@ function createPlayer(rt) {
       state.phase = "paused";
       pausedAt = Date.now();
       try {
-        S.Audio.Pause();
+        pcm.pause(true);
       } catch {
       }
       rt.refresh();
@@ -1432,7 +1532,7 @@ function createPlayer(rt) {
       pausedAt = 0;
       startedAt = Date.now() - (state.elapsed - elapsedBase) * 1e3;
       try {
-        S.Audio.Resume();
+        pcm.pause(held);
       } catch {
       }
       rt.refresh();
@@ -1442,7 +1542,7 @@ function createPlayer(rt) {
     await waitHold();
     await cancelling;
     if (gen !== generation || signal.aborted) return;
-    const prepared = await rt.rpc("speakPrepare", { text, format: "wav" }, { timeout: 20 });
+    const prepared = await pcm.prepare(text);
     if (gen !== generation || signal.aborted) {
       if (prepared?.id) await rt.rpc("speakCancel", { id: prepared.id });
       return;
@@ -1455,22 +1555,17 @@ function createPlayer(rt) {
     try {
       await waitHold();
       if (gen !== generation || signal.aborted) return;
-      const started = Date.now();
-      state.phase = "speaking";
-      startedAt = started;
-      tick(gen);
-      rt.refresh();
-      const playback = S.Audio.PlayFileAsync(prepared.url, { volume });
-      if (held) {
-        try {
-          S.Audio.Pause();
-        } catch {
-        }
-      }
-      const completed = await playback;
+      let started = 0;
+      await pcm.play(prepared.url, volume, () => {
+        if (gen !== generation || signal.aborted) return;
+        started = Date.now();
+        state.phase = "speaking";
+        startedAt = started;
+        tick(gen);
+        rt.refresh();
+      });
       if (gen !== generation || signal.aborted) return;
-      if (!completed) throw new Error("O player nativo n\xE3o conseguiu reproduzir o streaming de \xE1udio.");
-      elapsedBase += (Date.now() - started) / 1e3;
+      if (started) elapsedBase += (Date.now() - started) / 1e3;
       state.elapsed = elapsedBase;
       rt.refresh();
     } finally {

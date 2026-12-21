@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto"
 import { appendFileSync, mkdirSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { Voice } from "./rpc"
 import { loadSettings, saveSettings, lastAssistantText, selectedAssistantText, assistantTurnID } from "./service"
 import { transcribeAudio, listOpenRouterModels, listLocalModels, GROQ_MODELS } from "./stt"
@@ -15,7 +16,8 @@ import { setupStatus } from "./local-setup"
 
 // Server part: storage-backed settings, the RPC implementations, and the
 // session lookup used by the GUI to read a reply aloud. All audio work
-// (transcription requests and local Libra synthesis) happens here; the window only records and plays.
+// (transcription requests and local Libra synthesis) happens here; the window
+// records and supervises the local incremental PCM output helper.
 
 // Saved API keys live in plugin storage (typed into the settings page).
 // Resolution order: storage -> environment -> plugin options.
@@ -185,6 +187,11 @@ export default Plugin.define({
     }
 
     await ctx.rpc.register(Voice, {
+      playbackRuntime: async () => ({
+        platform: process.platform,
+        program: join(homedir(), ".local/share/opencode/voice-models/libra-tts/.venv/bin/python"),
+        script: fileURLToPath(new URL("../tools/libra-local/play-stream.py", import.meta.url)),
+      }),
       assistantTurn: async (input) => {
         const { sessionID, messageID } = input as { sessionID: string; messageID: string }
         const messages = await ctx.session.context({ sessionID })
