@@ -4,7 +4,7 @@ set -eu
 NODE_VERSION="v22.22.3"
 UV_VERSION="0.13.14"
 PYTHON_VERSION="3.12.12"
-SETUP_PROTOCOL="2"
+SETUP_PROTOCOL="3"
 PLUGIN_NAME="opencode-to-speech"
 PLUGIN_BASE="github:FerOliveira-dev/opencode-to-speech"
 PLUGIN_SPEC="$PLUGIN_BASE#main"
@@ -27,6 +27,22 @@ remove_plugin_spec() {
     "") return 0 ;;
     *) say "$output" ;;
   esac
+}
+
+update_plugin() {
+  if update_output=$("$OPENCODE_BIN" plugin update "$PLUGIN_SPEC" 2>&1); then
+    [ -n "$update_output" ] && say "$update_output"
+    return 0
+  fi
+  case "$update_output" in
+    *"Plugin is not configured"*)
+      # Um OpenCode já em execução pode não ter recarregado o registro recém-adicionado.
+      # A revisão no cache ainda será conferida antes de qualquer execução.
+      say "O OpenCode em execução ainda não reconheceu o plugin adicionado; vou conferir a revisão instalada no cache."
+      return 0 ;;
+  esac
+  printf '%s\n' "$update_output" >&2
+  return 1
 }
 
 # Resolve qual revisão do plugin instalar.
@@ -78,9 +94,14 @@ resolve_plugin_revision() {
 usage() {
   cat <<'EOF'
 Uso: curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh | sh
-     ou ./setup.sh [--bootstrap-only] [--destination DIRETÓRIO] [--opencode-version VERSÃO] [--help]
+     ou ./setup.sh [--stt whisper|nemotron] [--component libra|whisper|nemotron] [--bootstrap-only] [--destination DIRETÓRIO] [--opencode-version VERSÃO] [--help]
 
-Instala o plugin pelo OpenCode (`opencode plugin add`) e prepara Node.js, Python, Libra e Whisper.
+Instala o plugin pelo OpenCode (`opencode plugin add`) e prepara Node.js, Python, Libra e o ditado escolhido.
+O setup pergunta qual ditado instalar: Nemotron (recomendado, streaming contínuo) ou Whisper (estável, áudio gravado).
+--stt pré-define Whisper ou Nemotron sem perguntar. Sem ele, pergunta no terminal; sem terminal, usa Whisper (estável).
+--component instala somente o modelo informado, sem perguntar nem instalar os demais.
+Nemotron usa captura contínua no Mac Apple Silicon e Linux x64, sem Swift.
+No Linux, requer a biblioteca PortAudio do sistema (libportaudio2 no Ubuntu).
 --opencode-version informa a versão do OpenCode para escolher a revisão do plugin (ex.: 2.0 ou 2.6).
 Versões anteriores a 2.6 instalam a branch 2.0; 2.6 ou mais recentes usam a main. Sem ele, usa a versão detectada no OpenCode instalado.
 Exemplo: curl -fsSL .../setup.sh | sh -s -- --opencode-version 2.6
@@ -89,16 +110,54 @@ Exemplo: curl -fsSL .../setup.sh | sh -s -- --opencode-version 2.6
 EOF
 }
 
+# Escolhe o ditado local quando o setup instala o conjunto completo.
+# A leitura e o prompt usam o terminal por padrão para funcionar também via curl | sh.
+choose_stt() {
+  input_tty=${1:-/dev/tty}
+  output_tty=${2:-/dev/tty}
+  [ "$COMPONENT" = "all" ] && [ -z "$STT" ] || return 0
+  if [ "$NODE_PLATFORM" = "linux-arm64" ]; then
+    STT="whisper"
+    say "Nemotron não é suportado nesta plataforma; usando Whisper (estável)."
+    return 0
+  fi
+  if ( : <"$input_tty" ) 2>/dev/null; then
+    say "Escolha o ditado que será instalado:"
+    say "  1) Nemotron (recomendado) - streaming contínuo"
+    say "  2) Whisper (estável) - áudio gravado"
+    printf 'Opção [1]: ' >"$output_tty"
+    IFS= read -r choice <"$input_tty" || fail "não foi possível ler a escolha; use --stt."
+    case "$choice" in
+      ""|1|nemotron) STT="nemotron" ;;
+      2|whisper) STT="whisper" ;;
+      *) fail "opção inválida; use --stt whisper ou --stt nemotron." ;;
+    esac
+  else
+    STT="whisper"
+    say "Sem terminal interativo; usando Whisper (estável). Para pré-definir, passe --stt whisper ou --stt nemotron."
+  fi
+}
+
 MODE="install"
 INSTALLED_PACKAGE=0
 DESTINATION=""
 OPENCODE_VERSION_ARG=""
+STT=""
+COMPONENT="all"
 while [ "$#" -gt 0 ]; do
 case "$1" in
   --confirm) ;;
   --bootstrap-only) MODE="bootstrap-only" ;;
   --installed) INSTALLED_PACKAGE=1 ;;
   --installed-bootstrap-only) INSTALLED_PACKAGE=1; MODE="bootstrap-only" ;;
+  --stt)
+    [ "$#" -ge 2 ] || fail "--stt exige whisper ou nemotron."
+    case "$2" in whisper|nemotron) STT=$2 ;; *) fail "--stt exige whisper ou nemotron." ;; esac
+    shift ;;
+  --component)
+    [ "$#" -ge 2 ] || fail "--component exige libra, whisper ou nemotron."
+    case "$2" in libra|whisper|nemotron) COMPONENT=$2 ;; *) fail "--component exige libra, whisper ou nemotron." ;; esac
+    shift ;;
   --opencode-version)
     [ "$#" -ge 2 ] && [ -n "$2" ] || fail "--opencode-version exige uma versão (ex.: 2.6)."
     OPENCODE_VERSION_ARG=$2
@@ -140,6 +199,10 @@ case "$(uname -s):$(uname -m)" in
   *) fail "plataforma não suportada: $(uname -s) $(uname -m)." ;;
 esac
 
+if { [ "$STT" = "nemotron" ] || [ "$COMPONENT" = "nemotron" ]; } && [ "$NODE_PLATFORM" != "darwin-arm64" ] && [ "$NODE_PLATFORM" != "linux-x64" ]; then
+  fail "Nemotron suporta Mac Apple Silicon e Linux x64."
+fi
+
 command -v tar >/dev/null 2>&1 || fail "tar não encontrado."
 command -v env >/dev/null 2>&1 || fail "env não encontrado."
 if command -v shasum >/dev/null 2>&1; then
@@ -151,10 +214,11 @@ else
 fi
 
 clean_env() {
-  # Only forward network policy, never arbitrary shell credentials or options
+  # Forward network policy and the desktop audio session directory, never arbitrary credentials or options
   # that can disable TLS verification. Do not invent empty certificate paths.
   for key in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy \
-    SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE REQUESTS_CA_BUNDLE PIP_CERT GIT_SSL_CAINFO GIT_SSL_CAPATH; do
+    SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE REQUESTS_CA_BUNDLE PIP_CERT GIT_SSL_CAINFO GIT_SSL_CAPATH \
+    XDG_RUNTIME_DIR; do
     if value=$(printenv "$key"); then set -- "$key=$value" "$@"; fi
   done
   env -i \
@@ -262,7 +326,7 @@ if [ "$INSTALLED_PACKAGE" -eq 0 ]; then
   printf '%s\n' "$EXPECTED_REVISION" | grep -Eq '^([0-9a-f]{40}|[0-9a-f]{64})$' || fail "não foi possível resolver a revisão de $PLUGIN_SPEC."
   say "Instalando e atualizando o plugin pelo OpenCode ($PLUGIN_SPEC)."
   "$OPENCODE_BIN" plugin add "$PLUGIN_SPEC" || fail "o OpenCode não conseguiu instalar o plugin."
-  "$OPENCODE_BIN" plugin update "$PLUGIN_SPEC" || fail "o OpenCode não conseguiu atualizar o plugin; nenhuma cópia antiga será executada."
+  update_plugin || fail "o OpenCode não conseguiu atualizar o plugin; nenhuma cópia antiga será executada."
   DEBUG_PATHS=$("$OPENCODE_BIN" debug paths) || fail "não foi possível consultar os diretórios do OpenCode."
   CACHE_ROOT=$(printf '%s\n' "$DEBUG_PATHS" | sed -n 's/^cache[[:space:]]*//p' | sed -n '1p')
   [ -n "$CACHE_ROOT" ] || fail "o OpenCode não informou o diretório do cache."
@@ -309,7 +373,7 @@ for bucket in (Path(cache) / "npm").glob("*"):
     except (OSError, ValueError, TypeError, AttributeError):
         continue
 if len(matches) != 1:
-    sys.exit("Não foi encontrada uma única revisão atual e compatível do instalador no cache; arquivos preservados. Tente novamente se main avançou durante a instalação.")
+    sys.exit("Não foi encontrada uma única revisão atual e compatível do instalador no cache; arquivos preservados. Se o OpenCode já estava aberto, reinicie-o e execute o setup novamente.")
 print(matches[0])
 PY
   ) || fail "não foi possível comprovar a revisão do instalador."
@@ -327,6 +391,8 @@ PY
   set -- --installed
   if [ "$MODE" = "bootstrap-only" ]; then set -- --installed-bootstrap-only; fi
   if [ -n "$DESTINATION" ]; then set -- "$@" --destination "$DESTINATION"; fi
+  if [ -n "$STT" ]; then set -- "$@" --stt "$STT"; fi
+  if [ "$COMPONENT" != "all" ]; then set -- "$@" --component "$COMPONENT"; fi
   # Keep the explicitly selected runtime root across the cache handoff.
   export VOICE_SETUP_RUNTIME_DIR="$RUNTIME_HOME"
   sh "$PACKAGE_DIR/setup.sh" "$@"
@@ -348,7 +414,9 @@ if [ "$MODE" = "bootstrap-only" ]; then
   exit 0
 fi
 
-say "Iniciando o instalador de Libra e Whisper com o Python local fixado."
-set -- all --confirm
+choose_stt
+say "Iniciando o instalador local: $COMPONENT${STT:+ (ditado: $STT)}."
+set -- "$COMPONENT" --confirm
+if [ "$COMPONENT" = "all" ]; then set -- "$@" --stt "$STT"; fi
 if [ -n "$DESTINATION" ]; then set -- "$@" --destination "$DESTINATION"; fi
 clean_env "$INSTALLER_PYTHON" "$SCRIPT_DIR/tools/voice-setup-cli/install.py" "$@"

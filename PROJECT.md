@@ -25,16 +25,18 @@ the original authorship or third-party licensing obligations.
 - `src/libra.ts` manages the resident offline Python worker, prewarming,
   cancellation and synthesis retries. `tools/libra-local/` contains its Python code.
 - `src/tts.ts` and `src/speech/` prepare text and stream synthesized audio.
-- `src/whisper.ts` and `src/whisper-runtime.ts` manage local dictation;
-  `src/stt.ts` handles the optional transcription servers.
-- `src/gui-ps/` builds the native desktop entry `gui/init.js`.
+- `src/stt/whisper/` manages local Whisper dictation; `src/stt/registry.ts`
+  selects engines and `src/stt/remote/` handles the optional transcription servers.
+- `src/stt/nemotron/` and `tools/nemotron-local/` keep one continuous
+  microphone stream in a resident Python worker for Nemotron dictation.
+- `src/gui-ps/` builds the native desktop entry `gui/init.js`; shared reading
+  and recording helpers remain in `src/gui/`.
 - Native macOS reading uses `tools/libra-local/play-stream.py`, a desktop-supervised
   helper feeding incremental PCM16 to Audio Queue. It opens the stream once and
   starts output before synthesis finishes, without buffering a complete WAV.
   Its eight 100 ms output buffers are bounded; pause/resume and cancellation
   control the same helper. Only macOS selects this backend; Linux retains its
   existing native WAV URL playback. Libra/CUDA and Whisper are unchanged.
-- `src/gui/` builds the separate experimental web GUI in `dist/gui-experimental.cjs`.
 - `setup.sh` and `tools/voice-setup-cli/` prepare language runtimes and models.
 
 Default model/runtime storage is `~/.local/share/opencode/voice-models/`.
@@ -51,7 +53,7 @@ Downloads during setup still require network access.
 
 API keys entered in settings are stored in plain text in plugin storage.
 Treat that storage and any recording checkpoints as sensitive.
-The experimental player can write diagnostics to
+The player can write diagnostics to
 `~/.local/share/opencode/log/voice-player.log`; Libra worker diagnostics use
 `libra-worker.log` in the same directory. Review logs before sharing them.
 
@@ -68,8 +70,8 @@ actual upstream source, not an additional synthesis engine.
 
 ## Validation
 
-Run `npm run typecheck`, `npm test`, `node tests/smoke.mjs`,
-`npm run build:gui` and `npm run build:dist` from a checkout.
+Run `npm run typecheck`, `npm test`, `node tests/smoke.mjs` and
+`npm run build:gui` from a checkout.
 The automated Libra worker tests use synthetic audio and controlled processes;
 they do not prove real GPU inference. See [tests/README.md](tests/README.md) for
 hardware, installer and integrated desktop validation, including known limitations.

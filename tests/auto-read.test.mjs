@@ -1,9 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createEffect, createRoot, createSignal, onCleanup } from "solid-js/dist/solid.js"
-import { build } from "esbuild"
-const bundle = await build({ entryPoints: ["src/gui/auto-read.ts"], bundle: true, platform: "node", format: "esm", write: false })
-const { createAutoRead, subscribeAutoRead, subscribeOpenServers } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`)
+import { importBuild } from "./helpers/build-module.mjs"
+const { createAutoRead, subscribeAutoRead, subscribeOpenServers } = await importBuild({ entryPoints: ["src/gui/auto-read.ts"] })
 
 const text = (sessionID = "a", messageID = "message", ordinal = 0) => ({ sessionID, assistantMessageID: messageID, ordinal, text: "Mensagem concluída." })
 
@@ -44,27 +42,25 @@ test("messages from open background tabs enter the same queue in event order", (
 test("the desktop's owner-scoped listener survives opening another tab on the same server", () => {
   const { state, auto } = fixture()
   const listeners = new Map()
+  const cleanups = []
   const server = { id: "server", data: { on: (type, handler) => {
     listeners.set(type, handler)
-    const remove = () => listeners.delete(type)
-    onCleanup(remove)
-    return remove
+    return () => listeners.delete(type)
   } } }
-  const [tabs, setTabs] = createSignal([{ server }])
-  const dispose = createRoot((dispose) => {
-    createEffect(() => subscribeOpenServers(tabs(), auto, onCleanup))
-    return dispose
-  })
+  const subscribe = (tabs) => subscribeOpenServers(tabs, auto, (remove) => cleanups.push(remove))
   const emit = (data) => listeners.get("session.text.ended")({ data })
   try {
+    subscribe([{ server }])
+    assert.equal(listeners.size, 6)
     emit(text("a", "first"))
-    setTabs([{ server }, { server }])
+    cleanups.splice(0).forEach((remove) => remove())
+    subscribe([{ server }, { server }])
     assert.equal(listeners.size, 6)
     emit(text("b", "second"))
     emit(text("a", "third"))
     assert.deepEqual(state.queued.map(({ text }) => text.assistantMessageID), ["first", "second", "third"])
   } finally {
-    dispose()
+    cleanups.splice(0).forEach((remove) => remove())
   }
   assert.equal(listeners.size, 0)
 })

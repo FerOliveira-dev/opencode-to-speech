@@ -3,9 +3,11 @@
 
 import { LIBRA_VOICES, LIBRA_LANGUAGES, LIBRA_STYLE_OPTIONS, type VoiceSettings } from "../settings"
 import { ui, errorMessage, base64ToBytes, type Runtime } from "./core"
+import { createModelInstallControls } from "./model-install"
 
 const providerOptions = [
   { value: "whisper", label: "Whisper local (gerenciado pelo plugin)" },
+  { value: "nemotron", label: "Nemotron local (ditado em streaming)" },
   { value: "openrouter", label: "OpenRouter" },
   { value: "groq", label: "Groq" },
   { value: "local", label: "Local server" },
@@ -42,8 +44,6 @@ function settingsSelect(props: any) {
   ])
 }
 
-const SETUP_COMMAND = "curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh | sh"
-
 interface Field {
   editor: any
   sync: (value: string, force?: boolean) => void
@@ -52,6 +52,7 @@ interface Field {
 export function createSettingsPage(ctx: any, rt: Runtime) {
   const S = rt.S
   const fields = new Map<string, Field>()
+  const modelInstalls = createModelInstallControls(rt)
   const state: any = {
     models: [] as { id: string; name: string; price?: string }[],
     voices: [] as { shortName: string; name: string; gender: string; locale: string }[],
@@ -60,8 +61,6 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
     micLevel: 0,
     micActive: false,
     micError: "",
-    setup: undefined as any,
-    setupChecking: false,
     loadToken: 0,
     lastSelection: "",
     micCapture: null as any,
@@ -177,21 +176,6 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
     }
   }
 
-  async function checkSetup() {
-    state.setupChecking = true
-    rt.refresh()
-    try {
-      state.setup = await rt.rpc("localSetupStatus", {})
-    } catch {
-      state.setup = undefined
-      rt.toastError("Não foi possível verificar os modelos locais.")
-    } finally {
-      state.setupChecking = false
-      rt.refresh()
-    }
-  }
-  task.spawn(checkSetup)
-
   async function playSample() {
     if (state.playingSample) return
     state.playingSample = true
@@ -256,18 +240,16 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
   }
 
   function dispose() {
+    modelInstalls.dispose()
     stopMicTest()
   }
 
   function render(view: any) {
     const micWidth = Math.max(0, Math.min(100, Math.round(state.micLevel * 400)))
-    const setupKey = state.setup
-      ? `${state.setup.supported ? 1 : 0}${state.setup.libraReady ? 1 : 0}${state.setup.whisperReady ? 1 : 0}`
-      : "?"
     const editorsKey = Array.from(fields.values())
       .map((field) => field.editor.Version())
       .join(",")
-    return view.Memo("voice-settings", `${rt.sig.Version()}|${editorsKey}|${state.loading}|${state.playingSample}|${state.micActive}|${micWidth}|${state.micError}|${state.setupChecking}|${setupKey}|${state.models.length}|${state.voices.length}`, () => {
+    return view.Memo("voice-settings", `${rt.sig.Version()}|${editorsKey}|${state.loading}|${state.playingSample}|${state.micActive}|${micWidth}|${state.micError}|${modelInstalls.key()}|${state.models.length}|${state.voices.length}`, () => {
       const current = settings()
       const stt = s()
       const tts = t()
@@ -299,33 +281,6 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
         ),
       ]
 
-      const setupStatus = state.setup
-        ? `${state.setup.supported ? "Plataforma suportada." : "Plataforma não suportada."} Libra: ${state.setup.libraReady ? "arquivos presentes" : "não preparado"}. Whisper: ${state.setup.whisperReady ? "arquivos presentes" : "não preparado"}.`
-        : "Verificando instalação..."
-      const rowsSetup = [
-        row(
-          "setup-command",
-          "Instalador recomendado",
-          `Execute no terminal: ${SETUP_COMMAND}. O comando instala o plugin no OpenCode e prepara Node.js, Python, Libra e Whisper usando os arquivos do pacote baixado pelo próprio OpenCode. Os downloads podem ser retomados se forem interrompidos.`,
-        ),
-        row(
-          "setup-requirements",
-          "Pré-requisitos",
-          "Mac Apple Silicon ou Ubuntu/Linux x64 com NVIDIA; shell, curl, tar e Git. Node.js e Python são preparados pelo setup. O Whisper usa runtime pré-compilado, sem CMake ou CUDA Toolkit; no Linux exige driver NVIDIA compatível e bibliotecas de execução do sistema. Não há pacote Linux ARM64. O setup não usa sudo nem altera pacotes do sistema.",
-        ),
-        row(
-          "setup-status",
-          "Estado dos componentes",
-          setupStatus,
-          ui.button({
-            key: "setup-refresh",
-            text: state.setupChecking ? "Verificando..." : "Atualizar estado",
-            disabled: !!state.setupChecking,
-            onPress: () => void checkSetup(),
-          }),
-        ),
-      ]
-
       const models = state.models
       const voices = state.voices
       const modelOptions = withCurrent(
@@ -340,9 +295,8 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
         tts.voice,
       )
 
-      const modelRow = stt.provider === "whisper"
-        ? row("stt-model-whisper", "Whisper Large V3 Turbo Q5", "O plugin carrega o modelo ao iniciar e o mantém em memória entre transcrições.")
-        : textRow(
+      const modelRow = stt.provider === "whisper" || stt.provider === "nemotron"
+        ? null : textRow(
             "stt-model",
             "Model",
             "Exact model id, or pick from the list.",
@@ -377,15 +331,18 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
             w: 280,
           }),
         ),
-        modelRow,
+        ...(stt.provider === "whisper" || stt.provider === "nemotron"
+          ? [modelInstalls.render(stt.provider)] : []),
+        ...(modelRow ? [modelRow] : []),
         row(
           "stt-language",
           "Language",
-          "ISO 639-1 code, or auto-detect.",
+          stt.provider === "nemotron" ? "Automatically detected language." : "ISO 639-1 code, or auto-detect.",
           settingsSelect({
             key: "stt-language-select",
             options: languageOptions,
-            value: stt.language,
+            value: stt.provider === "nemotron" ? "" : stt.language,
+            disabled: stt.provider === "nemotron",
             onChange: (event: any) => patchStt({ language: event.value }),
             label: "Language",
             w: 220,
@@ -529,6 +486,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
       ]
       if (tts.engine === "libra") {
         rowsTts.push(
+          modelInstalls.render("libra"),
           row(
             "tts-voice",
             "Voz",
@@ -688,7 +646,6 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
         [
           ui.col({ key: "voice-settings-col", w: "full", gap: 18 }, [
             ui.settingsList({ key: "list-enabled", title: "Plugin de voz" }, rowsEnabled),
-            ui.settingsList({ key: "list-setup", title: "Instalação local de voz" }, rowsSetup),
             ui.settingsList({ key: "list-stt", title: "Speech to Text (dictation)" }, rowsStt),
             ui.settingsList({ key: "list-tts", title: "Text to Speech" }, rowsTts),
           ]),

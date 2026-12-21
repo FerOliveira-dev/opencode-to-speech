@@ -7,12 +7,14 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Voice } from "./rpc"
 import { loadSettings, saveSettings, lastAssistantText, selectedAssistantText, assistantTurnID } from "./service"
-import { transcribeAudio, listOpenRouterModels, listLocalModels, GROQ_MODELS } from "./stt"
+import { listOpenRouterModels, listLocalModels, GROQ_MODELS } from "./stt/remote/providers"
 import { cleanForSpeech, synthesize, splitForSpeech, streamPreparedSpeech, ttsMimeType } from "./tts"
 import { LIBRA_VOICES, normalizeSettings, maskKey, isMaskedKey, type TtsSettings, type VoiceSettings } from "./settings"
 import { retainLibra, releaseLibra, stopLibra, warmLibra } from "./libra"
-import { stopWhisper, transcribeWhisper, warmWhisper } from "./whisper"
+import { stopRecordedStt, transcribeRecordedAudio, warmSelectedStt } from "./stt/registry"
 import { setupStatus } from "./local-setup"
+import { captureRuntime } from "./capture-runtime"
+import { createLocalModelInstaller } from "./local-model-install"
 
 // Server part: storage-backed settings, the RPC implementations, and the
 // session lookup used by the GUI to read a reply aloud. All audio work
@@ -22,7 +24,8 @@ import { setupStatus } from "./local-setup"
 // Saved API keys live in plugin storage (typed into the settings page).
 // Resolution order: storage -> environment -> plugin options.
 
-const LIBRA_TTS_SYSTEM_NOTE = `[TTS ATIVADO] Ao escrever respostas que podem ser lidas pelo Libra TTS:
+const LIBRA_TTS_SYSTEM_NOTE = `[TTS ATIVADO] *Antes de começar a executar comandos ou investigar SEMPRE envie uma mensagem curta falando o que irá fazer* 
+Ao escrever respostas que podem ser lidas pelo Libra TTS:
 - prefira frases naturais e completas, com pontuação clara e pausas entre ideias;
 - prefira prosa a tabelas e evite URLs, caminhos e sequências de símbolos longos quando uma descrição em palavras funcionar;
 - preserve nomes técnicos, comandos, identificadores e código com exatidão; não invente grafias fonéticas. Quando código ou um caminho precisar aparecer, explique em prosa o que deve ser ouvido;
@@ -59,6 +62,7 @@ function cacheSet(key: string, audio: Buffer): void {
 export default Plugin.define({
   id: "opencode-to-speech",
   async setup(ctx) {
+    const modelInstaller = createLocalModelInstaller()
     const libraOwner = Symbol("voice-location")
     retainLibra(libraOwner)
     const ttsGuidanceHook = await ctx.session.hook("context", async (event) => {
@@ -68,7 +72,7 @@ export default Plugin.define({
     function warmLocalModels(settings: VoiceSettings): void {
       if (!settings.enabled) return
       if (settings.tts.engine === "libra") void warmLibra(libraOwner).catch((error) => console.warn("[opencode-to-speech] Libra:", error.message))
-      if (settings.stt.provider === "whisper") void warmWhisper().catch((error) => console.warn("[opencode-to-speech] Whisper:", error.message))
+      void warmSelectedStt(settings.stt).catch((error) => console.warn("[opencode-to-speech] STT:", error.message))
     }
     const option = (name: string): string => {
       const value = ctx.options[name]
@@ -187,6 +191,7 @@ export default Plugin.define({
     }
 
     await ctx.rpc.register(Voice, {
+      captureRuntime: async (input) => captureRuntime((input as { engine?: string }).engine),
       playbackRuntime: async () => ({
         platform: process.platform,
         program: join(homedir(), ".local/share/opencode/voice-models/libra-tts/.venv/bin/python"),
@@ -207,6 +212,15 @@ export default Plugin.define({
       },
       getSettings: async () => forGui(await loadSettings(ctx)),
       localSetupStatus: async () => setupStatus(),
+      localModelInstallStatus: async () => modelInstaller.snapshot(),
+      localModelInstall: async (input, call) => {
+        try { return modelInstaller.start((input as { component: string }).component) }
+        catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          return call.error("install_error", message, { message })
+        }
+      },
+      localModelInstallCancel: async () => modelInstaller.cancel(),
 
       setSettings: async (input) => {
         const incoming = normalizeSettings(input)
@@ -224,7 +238,7 @@ export default Plugin.define({
           stt: { ...incoming.stt, openrouterApiKey, groqApiKey },
         }
         await saveSettings(ctx, next)
-        if (current.stt.provider === "whisper" && next.stt.provider !== "whisper") void stopWhisper()
+        if (current.stt.provider === "whisper" && next.stt.provider !== "whisper") await stopRecordedStt()
         if (!next.enabled) {
           for (const entry of streams.values()) {
             clearTimeout(entry.timer)
@@ -234,7 +248,7 @@ export default Plugin.define({
           streams.clear()
         }
         await Promise.all([
-          !next.enabled ? stopWhisper() : undefined,
+          !next.enabled ? stopRecordedStt() : undefined,
           !next.enabled ? stopLibra() : undefined,
         ])
         warmLocalModels(await loadSettings(ctx))
@@ -249,6 +263,7 @@ export default Plugin.define({
       listModels: async (input) => {
         const provider = (input as { provider?: string }).provider ?? "openrouter"
         if (provider === "whisper") return { models: [{ id: "whisper-large-v3-turbo-q5_0", name: "Whisper Large V3 Turbo Q5 local" }] }
+        if (provider === "nemotron") return { models: [{ id: "nemotron-3.5-asr-streaming-0.6b-int8", name: "Nemotron 3.5 ASR Streaming 0.6B INT8" }] }
         if (provider === "groq") return { models: GROQ_MODELS }
         if (provider === "local") {
           const settings = await loadSettings(ctx)
@@ -262,14 +277,14 @@ export default Plugin.define({
         const { audioBase64 } = input as { audioBase64: string }
         const settings = await loadSettings(ctx)
         try {
-          if (settings.stt.provider === "whisper") {
-            return { text: await transcribeWhisper(Buffer.from(audioBase64, "base64"), settings.stt, call.signal) }
+          if (settings.stt.provider === "nemotron") {
+            return call.error("provider_error", "Nemotron usa captura em streaming no aplicativo, não transcrição de arquivo.", { message: "Selecione o microfone de ditado ao vivo para usar Nemotron." })
           }
           const key =
-            settings.stt.provider === "local"
+            settings.stt.provider === "local" || settings.stt.provider === "whisper"
               ? ""
               : await effectiveKey(settings, settings.stt.provider)
-          const text = await transcribeAudio(Buffer.from(audioBase64, "base64"), settings.stt, key, call.signal)
+          const text = await transcribeRecordedAudio(Buffer.from(audioBase64, "base64"), settings.stt, key, call.signal)
           return { text }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
@@ -402,8 +417,9 @@ export default Plugin.define({
 
     warmLocalModels(await loadSettings(ctx))
     return async () => {
+      modelInstaller.dispose()
       await ttsGuidanceHook.dispose()
-      void stopWhisper()
+      void stopRecordedStt()
       void releaseLibra(libraOwner)
       server.close()
       for (const entry of streams.values()) {

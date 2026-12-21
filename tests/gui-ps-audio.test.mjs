@@ -1,23 +1,12 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { runInNewContext } from "node:vm"
-import { build } from "esbuild"
+import { prepareCommonJs } from "./helpers/build-module.mjs"
 
-const bundle = await build({
-  entryPoints: ["src/gui-ps/core.ts"],
-  bundle: true,
-  platform: "node",
-  format: "cjs",
-  external: ["@opencode/plugin", "@opencode/ui"],
-  write: false,
-})
+const prepared = await prepareCommonJs({ entryPoints: ["src/gui-ps/core.ts"], external: ["@opencode/plugin", "@opencode/ui"] })
 
 function fixture(wait = async () => {}) {
-  const module = { exports: {} }
   const calls = []
-  runInNewContext(bundle.outputFiles[0].text, {
-    module,
-    exports: module.exports,
+  const module = { exports: prepared.run({
     require: () => ({}),
     task: { wait },
     btoa: (binary) => {
@@ -29,7 +18,7 @@ function fixture(wait = async () => {}) {
       assert.ok(text.length <= 4096, "decoding must stay bounded on the UI thread")
       return atob(text)
     },
-  })
+  }) }
   return { decode: module.exports.base64ToBytes, encode: module.exports.bytesToBase64, calls }
 }
 

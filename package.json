@@ -32,32 +32,31 @@
   },
   "exports": {
     ".": "./src/index.ts",
-    "./gui-experimental": "./gui/plugin.toml",
     "./rpc": "./src/rpc.ts"
   },
   "files": [
     "setup.sh",
     "gui",
     "src",
-    "dist",
     "tools/libra-local/*.py",
+    "tools/capture-local/*",
+    "tools/nemotron-local/*.py",
+    "tools/nemotron-local/*.json",
+    "tools/nemotron-local/*.md",
+    "tools/nemotron-local/*.txt",
     "tools/voice-setup-cli/bin/voice-setup.js",
     "tools/voice-setup-cli/install.py",
     "tools/local-setup/owned-process.py",
     "tools/tts-normalize"
   ],
   "scripts": {
-    "test:reliability": "node --test tests/reliability.test.mjs",
     "test:libra": "node --test tests/libra.test.mjs",
     "test:auto-read": "node --test tests/auto-read.test.mjs",
     "test:speech-queue": "node --test tests/speech-queue.test.mjs",
-    "build:dist": "vite build",
     "build:gui": "esbuild src/gui-ps/entry.ts --bundle --format=cjs --target=es2021 --external:@opencode/* --external:@rune/* --outfile=gui/init.js",
     "test:gui-native": "node tests/gui-ps-native.mjs",
-    "watch:dist": "vite build --watch",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test --test-concurrency=1 tests/*.test.mjs",
-    "prepublishOnly": "npm run build:dist"
+    "test": "node --experimental-strip-types --test --test-concurrency=1 tests/*.test.mjs"
   },
   "dependencies": {
     "@opencode/plugin": "2.2.6",
@@ -65,9 +64,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
-    "solid-js": "^1.9.0",
-    "typescript": "^5.8.2",
-    "vite": "^7.0.0",
-    "vite-plugin-solid": "^2.11.0"
+    "esbuild": "^0.28.2",
+    "typescript": "^5.8.2"
   }
 }

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { whisperRuntime } from "../src/whisper-runtime.ts"
+import { whisperRuntime } from "../src/stt/whisper/runtime.ts"
 import { setupStatus } from "../src/local-setup.ts"
 
 const manifest = { provider: "openwhispr", version: "0.0.12", platform: "linux-x64-cuda", transport: "tcp", executable: "runtimes/openwhispr-0.0.12-linux-x64-cuda/whisper-server" }
@@ -57,7 +57,7 @@ http.createServer((req,res) => {
   req.on('end', () => { fs.writeFileSync(process.env.HOME + '/request.txt', Buffer.concat(data)); res.end(JSON.stringify({text:'Olá, teste.'})) })
 }).listen(Number(get('--port')), get('--host'))
 `, { mode: 0o755 })
-    const module = new URL("../src/whisper.ts", import.meta.url).href
+    const module = new URL("../src/stt/whisper/transcribe.ts", import.meta.url).href
     const child = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", `
       import assert from 'node:assert/strict';
       import {readFileSync,writeFileSync} from 'node:fs';

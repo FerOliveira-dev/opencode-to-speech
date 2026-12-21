@@ -17,7 +17,6 @@ npm run typecheck
 npm test
 node tests/smoke.mjs
 npm run build:gui
-npm run build:dist
 git diff --check
 ```
 
@@ -28,11 +27,9 @@ Consulte [tests/README.md](tests/README.md).
 
 ## Artefatos e distribuição
 
-Os dois artefatos de interface são versionados e precisam acompanhar as fontes:
+O artefato de interface versionado precisa acompanhar as fontes:
 
 - `gui/init.js`: entrada nativa, gerada por `npm run build:gui`.
-- `dist/gui-experimental.cjs`: interface web experimental, gerada por
-  `npm run build:dist`.
 
 Revise o diff, incluindo os artefatos gerados, antes de fazer commit e enviar a
 atualização. O instalador público acompanha `main`; alterações locais não chegam

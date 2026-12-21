@@ -1,12 +1,9 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
-import { build } from "esbuild"
+import { importBuild } from "./helpers/build-module.mjs"
 
-const bundled = await build({ entryPoints: ["src/speech/operators.ts"], bundle: true, platform: "node", format: "esm", write: false })
-const { applyOperators } = await import(
-  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString("base64")}`
-)
+const { applyOperators } = await importBuild({ entryPoints: ["src/speech/operators.ts"] })
 const { words, operators, symbols } = JSON.parse(readFileSync(new URL("../src/speech/lang/pt-BR.json", import.meta.url), "utf8"))
 
 test("operators have their own category and are not duplicated in words", () => {

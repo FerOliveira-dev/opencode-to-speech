@@ -6,8 +6,6 @@
     "allowImportingTsExtensions": true,
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["node"],
-    "jsx": "preserve",
-    "jsxImportSource": "solid-js",
     "strict": true,
     "skipLibCheck": true,
     "isolatedModules": true,
@@ -15,5 +13,5 @@
     "resolveJsonModule": true,
     "noEmit": true
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src"]
 }

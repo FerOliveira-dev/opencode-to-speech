@@ -1,13 +1,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { runInNewContext } from "node:vm"
-import { build } from "esbuild"
+import { prepareCommonJs } from "./helpers/build-module.mjs"
 import { readFileSync } from "node:fs"
 
-const bundle = await build({
-  entryPoints: ["src/gui-ps/player.ts"], bundle: true, platform: "node", format: "cjs",
-  external: ["@opencode/plugin", "@opencode/ui"], write: false,
-})
+const prepared = await prepareCommonJs({ entryPoints: ["src/gui-ps/player.ts"],
+  external: ["@opencode/plugin", "@opencode/ui"] })
 const flush = () => new Promise(setImmediate)
 
 test("the shipped desktop manifest declares the supervised PCM process capability", () => {
@@ -16,11 +13,10 @@ test("the shipped desktop manifest declares the supervised PCM process capabilit
 })
 
 function fixture(platform = "darwin") {
-  const module = { exports: {} }
-  runInNewContext(bundle.outputFiles[0].text, {
-    module, exports: module.exports, require: () => ({}), AbortController,
+  const module = { exports: prepared.run({
+    require: () => ({}), AbortController,
     task: { spawn: (fn) => fn(), wait: () => new Promise(() => {}) },
-  })
+  }) }
   const calls = []
   const errors = []
   let endPlayback

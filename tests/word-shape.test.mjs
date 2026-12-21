@@ -1,10 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { hasPortugueseWordShape } from "../src/speech/lang/pt.ts"
-import { build } from "esbuild"
+import { importBuild } from "./helpers/build-module.mjs"
 
-const bundle = await build({ entryPoints: ["src/speech/word-shape.ts"], bundle: true, platform: "node", format: "esm", write: false })
-const { wordRecognizer } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`)
+const { wordRecognizer } = await importBuild({ entryPoints: ["src/speech/word-shape.ts"] })
 
 test("the language registry selects the Portuguese module for Portuguese locales", () => {
   for (const language of ["pt", "pt-BR", "pt-PT", "pt_BR", "PT-br", " pt-BR "]) {

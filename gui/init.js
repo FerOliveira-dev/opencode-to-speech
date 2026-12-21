@@ -207,7 +207,9 @@ function createRuntime(ctx) {
       try {
         const loaded = await rt.rpc("getSettings");
         if (loaded) {
+          const previous = rt.settings;
           rt.settings = normalizeSettings(loaded);
+          rt.afterSettings?.(previous, rt.settings);
           rt.refresh();
         }
       } catch {
@@ -262,14 +264,132 @@ function createRuntime(ctx) {
   return rt;
 }
 
+// src/stt/contracts.ts
+function dictationTransport(provider) {
+  return provider === "nemotron" ? "streaming" : "recorded-audio";
+}
+
 // src/gui/recording-level.ts
 function recordingLevel(previous, raw) {
   const target = Math.min(1, Math.max(0, (raw - 0.01) * 14));
   return previous + (target - previous) * (target > previous ? 0.45 : 0.15);
 }
 
-// src/gui-ps/dictation.ts
-function createDictation(rt) {
+// src/gui-ps/dictation/chat-text.ts
+function chatTarget(S) {
+  const routed = S.Sessions.Routed();
+  if (routed?.id) return `session:${routed.serverId || "local"}:${routed.id}`;
+  const tab = S.Tabs.List().find((item) => item.active && item.kind === "draft");
+  return tab ? `draft:${tab.server || "local"}:${tab.directory || S.Composer.Directory()}` : "";
+}
+function createChatText(S) {
+  let destination = "", base = "", rendered = "";
+  return {
+    begin(owner) {
+      destination = owner;
+      base = String(S.Composer.Text() || "");
+      rendered = base;
+    },
+    get rendered() {
+      return rendered;
+    },
+    update(preview) {
+      if (chatTarget(S) !== destination || !S.Composer.Active()) return "unavailable";
+      const current = String(S.Composer.Text() || "");
+      if (current !== rendered) return !current && rendered ? "cleared" : "edited";
+      const next = `${base}${base && !/\s$/.test(base) && preview ? " " : ""}${preview}`;
+      if (next !== rendered) S.Composer.SetText(next);
+      rendered = next;
+      return "updated";
+    },
+    restore() {
+      if (chatTarget(S) === destination && String(S.Composer.Text() || "") === rendered) S.Composer.SetText(base);
+    },
+    insert(text) {
+      S.Composer.Focus();
+      S.Composer.InsertText(text);
+    }
+  };
+}
+
+// src/gui-ps/dictation/delivery.ts
+function createDelivery(rt) {
+  const S = rt.S;
+  const chat = createChatText(S);
+  const apiPrefix = (server) => server === "local" || !server ? "local:" : "";
+  function composerModel() {
+    try {
+      const model = S.Composer.Model();
+      return model ? {
+        providerID: model.providerId || model.providerID,
+        modelID: model.modelId || model.modelID,
+        ...model.variant ? { variant: model.variant } : {}
+      } : null;
+    } catch {
+      return null;
+    }
+  }
+  async function request(url, payload, opts, message) {
+    const response = await S.Server.RequestAsync("POST", url, payload, opts);
+    if (!response?.ok) throw new Error(response?.error || response?.text || message);
+    return response;
+  }
+  async function deliver(pending) {
+    if (chatTarget(S) !== pending.target) throw new Error(pending.submit ? "A transcri\xE7\xE3o est\xE1 salva. Volte \xE0 conversa original para enviar junto com o texto do chat." : "A transcri\xE7\xE3o est\xE1 salva. Volte \xE0 conversa original para inserir o texto.");
+    const text = pending.transcript || "";
+    if (!text) throw new Error("Nenhuma fala reconhecida. Tente novamente ou descarte a grava\xE7\xE3o.");
+    if (!pending.submit && !S.Composer.Active()) throw new Error("Campo de mensagem indispon\xEDvel. O \xE1udio foi mantido.");
+    if (!pending.inserted) {
+      chat.insert(text);
+      pending.inserted = true;
+    }
+    if (!pending.submit) return;
+    const routed = S.Sessions.Routed();
+    let outbound = text;
+    try {
+      const current = String(S.Composer.Text() || "");
+      if (current.trim()) outbound = current;
+    } catch {
+    }
+    const tab = !routed?.id ? S.Tabs.List().find((item) => item.active && item.kind === "draft") : null;
+    const server = routed?.id ? routed.serverId || "local" : tab?.server || "local";
+    const directory = routed?.id ? routed.directory : tab?.directory || S.Composer.Directory();
+    const opts = { timeout: 30, ...directory ? { directory } : {}, ...server !== "local" ? { server } : {} };
+    const model = composerModel();
+    let id = routed?.id || pending.draftSessionId;
+    if (!id) {
+      const created = await request(`${apiPrefix(server)}/api/session`, {
+        title: text.slice(0, 80),
+        ...directory ? { location: { directory } } : {},
+        ...model ? { model: { id: model.modelID, providerID: model.providerID, ...model.variant ? { variant: model.variant } : {} } } : {}
+      }, opts, "N\xE3o foi poss\xEDvel criar a sess\xE3o");
+      id = created.json?.data?.id;
+      if (!id) throw new Error("N\xE3o foi poss\xEDvel criar a sess\xE3o");
+      pending.draftSessionId = String(id);
+    }
+    await request(`${apiPrefix(server)}/api/session/${S.Server.EncodeUri(id)}/prompt`, {
+      id: `msg_${S.System.RandomId()}`,
+      text: outbound,
+      delivery: "queue",
+      metadata: model ? { model } : {}
+    }, opts, "N\xE3o foi poss\xEDvel enviar a mensagem");
+    if (!routed?.id) {
+      if (tab?.id && tab.kind === "draft") S.Tabs.Close(tab.id);
+      S.Tabs.Open({ sessionId: id, server });
+    }
+    try {
+      if ((!routed?.id || chatTarget(S) === pending.target) && String(S.Composer.Text() || "") === outbound) S.Composer.SetText("");
+    } catch {
+    }
+  }
+  return {
+    deliver,
+    sendTranscript: (transcript, target) => deliver({ transcript, target, submit: true, inserted: true })
+  };
+}
+
+// src/gui-ps/dictation/transports/recorded-audio.ts
+function createRecordedAudio(rt) {
   const S = rt.S;
   const state = {
     phase: "idle",
@@ -285,15 +405,9 @@ function createDictation(rt) {
   let lastLevelFire = 0;
   let ticker = 0;
   const lifetime = new AbortController();
+  const delivery = createDelivery(rt);
   function target() {
-    const routed = S.Sessions.Routed();
-    if (routed && routed.id) return `session:${routed.serverId || "local"}:${routed.id}`;
-    const tab = S.Tabs.List().find((item) => item.active && item.kind === "draft");
-    if (tab) return `draft:${tab.server || "local"}:${tab.directory || S.Composer.Directory()}`;
-    return "";
-  }
-  function draftTab() {
-    return S.Tabs.List().find((item) => item.active && item.kind === "draft");
+    return chatTarget(S);
   }
   function resetIdle() {
     state.phase = "idle";
@@ -388,152 +502,15 @@ function createDictation(rt) {
     await task.wait();
     if (!disposed && target() === key) S.Composer.Focus();
   }
-  async function insertText(text) {
-    S.Composer.Focus();
-    S.Composer.InsertText(text);
-  }
-  function apiPrefix(serverId) {
-    return serverId === "local" || !serverId ? "local:" : "";
-  }
-  function composerModel() {
-    try {
-      const model = S.Composer.Model();
-      if (!model) return null;
-      return {
-        providerID: model.providerId || model.providerID,
-        modelID: model.modelId || model.modelID,
-        ...model.variant ? { variant: model.variant } : {}
-      };
-    } catch {
-      return null;
-    }
-  }
-  async function sendToSession(text, routed) {
-    const serverId = routed.serverId || "local";
-    const model = composerModel();
-    const metadata = {};
-    if (model) metadata.model = model;
-    const payload = {
-      id: `msg_${S.System.RandomId()}`,
-      text,
-      delivery: "queue",
-      metadata
-    };
-    const opts = { timeout: 30 };
-    if (routed.directory) opts.directory = routed.directory;
-    if (serverId && serverId !== "local") opts.server = serverId;
-    const response = await S.Server.RequestAsync(
-      "POST",
-      `${apiPrefix(serverId)}/api/session/${S.Server.EncodeUri(routed.id)}/prompt`,
-      payload,
-      opts
-    );
-    if (!response || !response.ok) throw new Error(response ? response.error || response.text || "N\xE3o foi poss\xEDvel enviar a mensagem" : "N\xE3o foi poss\xEDvel enviar a mensagem");
-  }
-  async function sendFromDraft(text, pending) {
-    const tab = draftTab();
-    const directory = tab && tab.directory || S.Composer.Directory();
-    const serverId = tab && tab.server || "local";
-    const model = composerModel();
-    const opts = { timeout: 30 };
-    if (directory) opts.directory = directory;
-    if (serverId && serverId !== "local") opts.server = serverId;
-    let id = pending.draftSessionId;
-    if (!id) {
-      const createBody = { title: text.slice(0, 80) };
-      if (directory) createBody.location = { directory };
-      if (model) {
-        createBody.model = {
-          id: model.modelID,
-          providerID: model.providerID,
-          ...model.variant ? { variant: model.variant } : {}
-        };
-      }
-      const created = await S.Server.RequestAsync(
-        "POST",
-        `${apiPrefix(serverId)}/api/session`,
-        createBody,
-        opts
-      );
-      if (!created || !created.ok) throw new Error(created ? created.error || created.text || "N\xE3o foi poss\xEDvel criar a sess\xE3o" : "N\xE3o foi poss\xEDvel criar a sess\xE3o");
-      const createdId = created.json && created.json.data && created.json.data.id;
-      if (!createdId) throw new Error("N\xE3o foi poss\xEDvel criar a sess\xE3o");
-      id = String(createdId);
-      pending.draftSessionId = id;
-    }
-    const payload = {
-      id: `msg_${S.System.RandomId()}`,
-      text,
-      delivery: "queue",
-      metadata: model ? { model } : {}
-    };
-    const sent = await S.Server.RequestAsync(
-      "POST",
-      `${apiPrefix(serverId)}/api/session/${S.Server.EncodeUri(id)}/prompt`,
-      payload,
-      opts
-    );
-    if (!sent || !sent.ok) throw new Error(sent ? sent.error || sent.text || "N\xE3o foi poss\xEDvel enviar a mensagem" : "N\xE3o foi poss\xEDvel enviar a mensagem");
-    if (tab && tab.kind === "draft" && tab.id) S.Tabs.Close(tab.id);
-    S.Tabs.Open({ sessionId: id, server: serverId });
-  }
   async function deliver() {
     const pending = state.pending;
     if (!pending) return;
-    const current = target();
-    if (current !== pending.target) {
-      throw new Error(
-        pending.submit ? "A transcri\xE7\xE3o est\xE1 salva. Volte \xE0 conversa original para enviar junto com o rascunho." : "A transcri\xE7\xE3o est\xE1 salva. Volte \xE0 conversa original para inserir o texto."
-      );
+    if (pending.submit) {
+      state.phase = "sending";
+      state.progress = "Enviando\u2026";
+      rt.refresh();
     }
-    const text = pending.transcript || "";
-    if (!text) throw new Error("Nenhuma fala reconhecida. Tente novamente ou descarte a grava\xE7\xE3o.");
-    if (!pending.submit) {
-      if (!S.Composer.Active()) throw new Error("Campo de mensagem indispon\xEDvel. O \xE1udio foi mantido.");
-      if (!pending.inserted) {
-        await insertText(text);
-        pending.inserted = true;
-      }
-      resetIdle();
-      return;
-    }
-    state.phase = "sending";
-    state.progress = "Enviando\u2026";
-    rt.refresh();
-    const routed = S.Sessions.Routed();
-    if (routed && routed.id) {
-      if (!pending.inserted) {
-        await insertText(text);
-        pending.inserted = true;
-      }
-      let outbound = text;
-      try {
-        const current2 = String(S.Composer.Text() || "");
-        if (current2.trim()) outbound = current2;
-      } catch {
-      }
-      await sendToSession(outbound, routed);
-      try {
-        S.Composer.SetText("");
-      } catch {
-      }
-    } else {
-      if (!pending.inserted) {
-        await insertText(text);
-        pending.inserted = true;
-      }
-      let outbound = text;
-      try {
-        const current2 = String(S.Composer.Text() || "");
-        if (current2.trim()) outbound = current2;
-      } catch {
-      }
-      await sendFromDraft(outbound, pending);
-      try {
-        S.Composer.SetText("");
-      } catch {
-      }
-    }
+    await delivery.deliver(pending);
     resetIdle();
   }
   async function transcribe() {
@@ -672,7 +649,659 @@ function createDictation(rt) {
     finish,
     discard,
     retry,
+    sendTranscript: delivery.sendTranscript,
     dispose
+  };
+}
+
+// src/gui-ps/dictation/transports/streaming.ts
+function createStreaming(rt, regular, adapter) {
+  const S = rt.S;
+  let disposed = false;
+  let active = false;
+  let stopping = false;
+  let submit = false;
+  let destination = "";
+  let text = "";
+  let status = "";
+  let process = null;
+  let finalSeen = false;
+  let failure = "";
+  let generation = 0;
+  let delivering = false;
+  let confirmed = "";
+  let microphoneReady = false;
+  let nativeSendPending = false;
+  let startedAt = 0;
+  let sentConnection = null;
+  let endCapture = null;
+  let streaming = false;
+  const engine = adapter.createSession(rt, trace);
+  const chat = createChatText(S);
+  const delivery = createDelivery(rt);
+  function syncSettings() {
+    if (!engine.syncSettings()) return;
+    generation++;
+    endCapture?.({ code: 0 });
+    endCapture = null;
+    process = null;
+    active = false;
+    stopping = false;
+    microphoneReady = false;
+    text = "";
+    destination = "";
+    failure = "";
+    rt.hold(false);
+    refresh();
+  }
+  function releaseCapture() {
+    generation++;
+    engine.output = null;
+    endCapture?.({ code: 0 });
+    endCapture = null;
+    engine.release();
+    process = null;
+    active = false;
+    stopping = false;
+    microphoneReady = false;
+    text = "";
+    destination = "";
+    failure = "";
+    rt.hold(false);
+    refresh();
+  }
+  function trace(message) {
+    void rt.rpc("debugLog", { message: `live-dictation ${message}` }).catch(() => {
+    });
+  }
+  function target() {
+    return chatTarget(S);
+  }
+  function refresh() {
+    if (!disposed) rt.refresh();
+  }
+  function render(preview = text) {
+    if (disposed) return false;
+    const result = chat.update(preview);
+    if (result === "unavailable") return false;
+    if (result !== "updated") {
+      if (result === "cleared" && active) {
+        nativeSendPending = true;
+        stopping = true;
+        submit = false;
+        process?.Write("stop\n");
+        return false;
+      }
+      trace(`chat text changed submit=${submit} stopping=${stopping}`);
+      failure = "O texto do chat foi editado durante o ditado. A transcri\xE7\xE3o foi mantida na pr\xE9via.";
+      stopping = true;
+      submit = false;
+      process?.Write("stop\n");
+      return false;
+    }
+    return true;
+  }
+  async function run() {
+    const gen = ++generation;
+    let connection = null;
+    let current = null;
+    let received = 0;
+    let diagnostics = "";
+    let lastPunctuation = "";
+    let persistent = false;
+    let finishCapture = null;
+    try {
+      const prepared = await engine.prepare();
+      const runtime = prepared.runtime;
+      streaming = !!runtime.resident;
+      if (disposed || gen !== generation) return;
+      if (stopping) return;
+      persistent = !!prepared.child;
+      current = prepared.child || S.Process.Spawn({ program: runtime.program, args: runtime.args, stdin: "start\n", keepStdin: true });
+      const completed = persistent ? new Promise((resolve) => {
+        finishCapture = resolve;
+      }) : current.WaitAsync();
+      if (persistent) endCapture = finishCapture;
+      if (persistent) void prepared.exit.then((exit2) => finishCapture(exit2));
+      process = current;
+      const receive = (_stream, line) => {
+        if (disposed || gen !== generation) return;
+        try {
+          if (Array.isArray(_stream) && line === void 0) [_stream, line] = _stream;
+          if (_stream === "stderr") {
+            diagnostics = (diagnostics + String(line)).slice(-1200);
+            return;
+          }
+          const event = JSON.parse(line);
+          received++;
+          if (event.event === "stop-forwarded") trace("stop forwarded to capture");
+          if (persistent && event.event === "ready") {
+            trace("capture closed; worker ready");
+            finishCapture({ code: 0 });
+          }
+          if (event.event === "started") {
+            microphoneReady = true;
+            status = `Microfone ativo \u2014 ${adapter.label}`;
+            trace("microphone active");
+            refresh();
+          }
+          if (event.event === "loading") {
+            status = `Carregando ${adapter.label}`;
+            refresh();
+          }
+          if (event.event === "error") {
+            failure = event.message || "Falha no capturador";
+            if (persistent) finishCapture({ code: 1, error: failure });
+          }
+          if (event.event === "transcript") {
+            const decoded = adapter.transcriptText(event);
+            const stable = decoded.confirmed;
+            if (confirmed && stable !== confirmed && !stable.startsWith(`${confirmed} `)) {
+              failure = "O reconhecedor alterou um trecho j\xE1 confirmado";
+              submit = false;
+              current.Write("stop\n");
+              return;
+            }
+            confirmed = stable;
+            const hypothesis = decoded.text;
+            finalSeen ||= event.final === true;
+            if (event.final) trace("final transcript received");
+            if (hypothesis) {
+              text = hypothesis;
+              const updated = !nativeSendPending && render();
+              const count = (value) => [".", ",", "?"].map((mark) => value.split(mark).length - 1).join(",");
+              const punctuation = `received=${count(hypothesis)} chat=${count(String(S.Composer.Text() || ""))} updated=${updated}`;
+              if (punctuation !== lastPunctuation) {
+                lastPunctuation = punctuation;
+                trace(`punctuation ${punctuation}`);
+              }
+            }
+            if (event.final && !hypothesis) {
+              failure = "Nenhuma fala reconhecida. O texto parcial foi mantido.";
+              submit = false;
+            }
+            status = event.final ? "Transcri\xE7\xE3o pronta" : `Ditado cont\xEDnuo \u2014 ${adapter.label}`;
+            refresh();
+          }
+        } catch {
+          diagnostics = (diagnostics + String(line)).slice(-1200);
+        }
+      };
+      if (persistent) engine.output = receive;
+      else connection = current.Output.Connect(receive);
+      if (persistent) current.Write("start\n");
+      if (persistent && typeof task !== "undefined") void (async () => {
+        await task.wait(10);
+        if (disposed || gen !== generation || microphoneReady) return;
+        failure = "O microfone n\xE3o confirmou o in\xEDcio. O rascunho foi mantido; tente novamente.";
+        finishCapture({ code: 1, error: failure });
+        current.Kill();
+      })();
+      const exit = await completed;
+      if (disposed || gen !== generation) return;
+      stopping = true;
+      if (persistent) {
+        if (exit.code !== 0 || failure) throw new Error(failure || exit.error || "O capturador local encerrou com erro");
+        text = "";
+        destination = "";
+        return;
+      }
+      if (!persistent && !finalSeen || exit.code !== 0) throw new Error(failure || exit.error || `A captura terminou sem a transcri\xE7\xE3o final (sa\xEDda ${exit.code ?? "desconhecida"}, ${received} eventos). ${diagnostics}`);
+      if (failure) throw new Error(failure);
+      if (nativeSendPending) {
+        text = "";
+        destination = "";
+        return;
+      }
+      if (submit) {
+        if (!text) throw new Error("Nenhuma fala reconhecida para enviar. O rascunho foi mantido.");
+        if (target() !== destination) throw new Error("Volte \xE0 conversa original para enviar o ditado");
+        trace("sending final transcript");
+        await delivery.sendTranscript(text, destination);
+        trace("delivery completed");
+      } else if (target() !== destination) throw new Error("Volte \xE0 conversa original para recuperar a transcri\xE7\xE3o");
+      status = submit ? "Ditado enviado" : "Transcri\xE7\xE3o pronta \u2014 envie ou finalize sem enviar";
+      if (submit) {
+        text = "";
+        destination = "";
+      }
+    } catch (error) {
+      if (disposed || gen !== generation) return;
+      status = "Falha \u2014 texto parcial mantido";
+      failure = errorMessage(error);
+      rt.toastError(failure);
+    } finally {
+      connection?.Disconnect();
+      if (!persistent) {
+        try {
+          current?.Kill();
+        } catch {
+        }
+      }
+      if (gen === generation) {
+        if (persistent) {
+          engine.output = null;
+          endCapture = null;
+        }
+        if (streaming) {
+          text = "";
+          destination = "";
+          failure = "";
+        }
+        process = null;
+        active = false;
+        stopping = false;
+        microphoneReady = false;
+        rt.hold(false);
+        refresh();
+        if (persistent && !disposed && rt.settings.enabled) void engine.prepare().catch(() => {
+        });
+      }
+    }
+  }
+  async function stop(send = false) {
+    if (active && streaming && !microphoneReady) {
+      if (process && engine.resident) releaseCapture();
+      else {
+        generation++;
+        active = false;
+        stopping = false;
+        text = "";
+        destination = "";
+        failure = "";
+        rt.hold(false);
+        refresh();
+      }
+      return;
+    }
+    if (active && engine.resident && microphoneReady) {
+      if (target() !== destination) {
+        rt.toastError("Volte \xE0 conversa original para finalizar o ditado");
+        return;
+      }
+      const owner = destination;
+      const draft = String(S.Composer.Text() || "");
+      trace(`punctuation sending=${[".", ",", "?"].map((mark) => draft.split(mark).length - 1).join(",")}`);
+      releaseCapture();
+      if (!send || !draft.trim()) return;
+      delivering = true;
+      refresh();
+      try {
+        trace("sending current streaming draft");
+        await delivery.sendTranscript(draft, owner);
+        trace("delivery completed");
+      } catch (error) {
+        rt.toastError(errorMessage(error));
+      } finally {
+        delivering = false;
+        refresh();
+      }
+      return;
+    }
+    if (!active) {
+      if (!text || delivering) return;
+      if (target() !== destination) {
+        rt.toastError("Volte \xE0 conversa original para enviar o ditado");
+        return;
+      }
+      if (send) {
+        delivering = true;
+        refresh();
+        try {
+          trace("sending retained final transcript");
+          await delivery.sendTranscript(text, destination);
+          text = "";
+          destination = "";
+        } catch (error) {
+          rt.toastError(errorMessage(error));
+        } finally {
+          delivering = false;
+          refresh();
+        }
+      } else {
+        text = "";
+        destination = "";
+        refresh();
+      }
+      return;
+    }
+    submit ||= send;
+    trace(`stop requested submit=${submit} stopping=${stopping}`);
+    if (stopping) return;
+    stopping = true;
+    status = "Finalizando ditado";
+    process?.Write("stop\n");
+    refresh();
+  }
+  async function toggle(send = false) {
+    if (disposed) return;
+    if (delivering) return;
+    if (!active && streaming) {
+      text = "";
+      destination = "";
+      failure = "";
+    }
+    if (active || text && !failure) {
+      await stop(send);
+      return;
+    }
+    if (!rt.settings.enabled || regular.active() || !target() || !S.Composer.Active()) return;
+    if (destination && destination !== target()) {
+      rt.toastError("Volte \xE0 conversa original para recuperar a transcri\xE7\xE3o");
+      return;
+    }
+    if (text) {
+      rt.toastError("A grava\xE7\xE3o anterior foi mantida. Copie a pr\xE9via ou descarte antes de iniciar outra.");
+      return;
+    }
+    if (rt.settings.stt.provider !== adapter.provider) {
+      rt.toastError(`Selecione ${adapter.label} para usar o ditado cont\xEDnuo local`);
+      return;
+    }
+    destination = target();
+    chat.begin(destination);
+    active = true;
+    nativeSendPending = false;
+    startedAt = Date.now();
+    microphoneReady = false;
+    stopping = false;
+    submit = false;
+    finalSeen = false;
+    failure = "";
+    confirmed = "";
+    status = "Preparando captura cont\xEDnua \u2014 autorize o microfone se solicitado";
+    rt.hold(true);
+    refresh();
+    void run();
+  }
+  function discard() {
+    if (streaming && active && engine.resident && microphoneReady) {
+      releaseCapture();
+      chat.restore();
+      return;
+    }
+    generation++;
+    process?.Kill();
+    process = null;
+    engine.cancel();
+    endCapture?.({ code: 0 });
+    endCapture = null;
+    text = "";
+    active = false;
+    microphoneReady = false;
+    chat.restore();
+    destination = "";
+    rt.hold(false);
+    refresh();
+  }
+  rt.ctx.AddCommand({
+    id: "dictate-live-experiment",
+    title: `Ditado ao vivo (${adapter.label})`,
+    group: "Voice",
+    section: "prompt",
+    enabled: () => rt.settings.enabled && !regular.active(),
+    run: () => {
+      void toggle(false);
+    }
+  });
+  try {
+    sentConnection = S.Server.OnEvent("session.inbox.enqueued", { server: "*" }).Connect((event) => {
+      if (disposed || !active || submit || delivering || !event?.data || event.type !== "session.inbox.enqueued") return;
+      const data = event.data;
+      if (data.item?.type !== "user" || event.created < startedAt) return;
+      const owner = `session:${event.serverId || "local"}:${data.sessionID}`;
+      if (owner !== destination) return;
+      const normalize = (value) => String(value || "").trim().replace(/\s+/g, " ");
+      if (!chat.rendered.trim() || normalize(data.item.payload?.text) !== normalize(chat.rendered)) return;
+      trace("native message accepted; ending dictation without resend");
+      nativeSendPending = true;
+      submit = false;
+      if (engine.resident) releaseCapture();
+      else {
+        discard();
+      }
+    });
+  } catch {
+  }
+  if (rt.settings.enabled && rt.settings.stt.provider === adapter.provider) void engine.prepare().catch(() => {
+  });
+  return {
+    active: () => active || !!text,
+    recording: () => active && microphoneReady && !stopping,
+    state: () => ({
+      phase: delivering ? "sending" : active ? stopping ? "transcribing" : microphoneReady ? "recording" : "starting" : text && !failure ? "recording" : "idle",
+      target: destination,
+      progress: status,
+      pending: null,
+      experimental: true
+    }),
+    toggle,
+    stop,
+    discard,
+    syncSettings,
+    dispose() {
+      disposed = true;
+      generation++;
+      endCapture?.({ code: 0 });
+      endCapture = null;
+      if (process !== engine.resident) process?.Kill();
+      engine.dispose();
+      sentConnection?.Disconnect();
+      rt.hold(false);
+    }
+  };
+}
+
+// src/stt/nemotron/session.ts
+function createNemotronSession(rt, trace) {
+  let resident = null, warm = null, retiring = null;
+  let connection = null, output = null;
+  let idleReady = null, idleFailed = null;
+  let disposed = false, lifecycle = 0;
+  let settingsKey = JSON.stringify(rt.settings.stt);
+  const enabled = () => !disposed && rt.settings.enabled && rt.settings.stt.provider === "nemotron";
+  function retire(child) {
+    child.Kill();
+    const exit = child.WaitAsync().finally(() => {
+      if (retiring === exit) retiring = null;
+    });
+    retiring = exit;
+    return exit;
+  }
+  function invalidate(message) {
+    lifecycle++;
+    output = null;
+    idleFailed?.(new Error(message));
+    idleReady = null;
+    idleFailed = null;
+    connection?.Disconnect();
+    if (resident) retire(resident);
+    resident = null;
+    warm = null;
+  }
+  function syncSettings() {
+    const key = JSON.stringify(rt.settings.stt);
+    const changed = key !== settingsKey || !enabled();
+    settingsKey = key;
+    if (changed) invalidate("Motor desativado ou configura\xE7\xE3o alterada");
+    if (enabled()) void prepare().catch(() => {
+    });
+    return changed;
+  }
+  async function prepare() {
+    const version = lifecycle;
+    if (idleReady && resident) resident.Write("status\n");
+    const prepared = warm;
+    if (prepared) {
+      const previous = await prepared;
+      const runtime = await rt.rpc("captureRuntime", { engine: "nemotron" }, { timeout: 90 });
+      if (disposed || version !== lifecycle) throw new Error("Configura\xE7\xE3o do ditado alterada");
+      if (!runtime.revision || runtime.revision === previous.runtime.revision) return previous;
+      if (warm === prepared) {
+        trace("worker revision changed; reloading before capture");
+        const child = resident;
+        connection?.Disconnect();
+        resident = null;
+        warm = null;
+        if (child) await retire(child);
+      }
+    }
+    if (disposed || version !== lifecycle) throw new Error("Configura\xE7\xE3o do ditado alterada");
+    if (warm) return warm;
+    let owned = null;
+    const pending = (async () => {
+      if (retiring) await retiring;
+      const runtime = await rt.rpc("captureRuntime", { engine: "nemotron" }, { timeout: 90 });
+      if (disposed || version !== lifecycle || !enabled()) throw new Error("Configura\xE7\xE3o do ditado alterada");
+      if (!runtime.resident) return { runtime };
+      const child = rt.S.Process.Spawn({ program: runtime.program, args: runtime.args, stdin: "warm\n", keepStdin: true });
+      owned = child;
+      resident = child;
+      let exit;
+      const ready = new Promise((resolve, reject) => {
+        let readySeen = false;
+        connection = child.Output.Connect((stream, line) => {
+          if (Array.isArray(stream) && line === void 0) [stream, line] = stream;
+          output?.(stream, line);
+          if (stream === "stderr") return;
+          try {
+            const event = JSON.parse(line);
+            if (event.event === "ready") {
+              readySeen = true;
+              resolve();
+              idleReady?.();
+              idleReady = null;
+              idleFailed = null;
+            }
+            if (event.event === "error") {
+              const error = new Error(event.message);
+              reject(error);
+              idleFailed?.(error);
+              idleReady = null;
+              idleFailed = null;
+            }
+          } catch {
+          }
+        });
+        exit = child.WaitAsync();
+        if (typeof task !== "undefined") void (async () => {
+          await task.wait(30);
+          if (!readySeen && resident === child && !disposed) reject(new Error("O Nemotron n\xE3o ficou pronto a tempo"));
+        })();
+        void exit.then(() => {
+          if (resident === child) {
+            resident = null;
+            warm = null;
+            connection?.Disconnect();
+            idleFailed?.(new Error("O processo residente do Nemotron encerrou"));
+            idleReady = null;
+            idleFailed = null;
+          }
+          reject(new Error("O processo residente do Nemotron encerrou"));
+        });
+      });
+      await ready;
+      trace("model ready");
+      return { runtime, child, exit };
+    })().catch((error) => {
+      if (warm === pending) warm = null;
+      if (owned && resident === owned) {
+        retire(owned);
+        resident = null;
+        connection?.Disconnect();
+      }
+      throw error;
+    });
+    warm = pending;
+    return warm;
+  }
+  function release() {
+    output = null;
+    const prepared = warm;
+    if (!resident || !prepared) return;
+    warm = new Promise((resolve, reject) => {
+      idleReady = resolve;
+      idleFailed = reject;
+    }).then(() => prepared);
+    void warm.catch(() => {
+    });
+    resident.Write("stop\n");
+    const waiting = idleReady, child = resident;
+    if (typeof task !== "undefined") void (async () => {
+      await task.wait(2);
+      if (disposed || resident !== child || idleReady !== waiting) return;
+      trace("idle acknowledgement missing; probing worker");
+      child.Write("status\n");
+      await task.wait(2);
+      if (disposed || resident !== child || idleReady !== waiting) return;
+      trace("worker did not acknowledge idle; restarting after exit");
+      await retire(child);
+      if (resident === child) {
+        connection?.Disconnect();
+        resident = null;
+        warm = null;
+        idleFailed?.(new Error("O Nemotron n\xE3o confirmou o encerramento da captura. Tente iniciar novamente."));
+        idleReady = null;
+        idleFailed = null;
+      }
+      if (enabled()) void prepare().catch(() => {
+      });
+    })().catch((error) => trace(`idle recovery failed: ${String(error?.message || error)}`));
+  }
+  return {
+    prepare,
+    release,
+    syncSettings,
+    get resident() {
+      return resident;
+    },
+    set output(value) {
+      output = value;
+    },
+    cancel() {
+      invalidate("Ditado cancelado");
+    },
+    dispose() {
+      disposed = true;
+      invalidate("Plugin encerrado");
+    }
+  };
+}
+
+// src/stt/nemotron/protocol.ts
+function transcriptText(event) {
+  const confirmed = String(event.confirmed || "").trim();
+  return { confirmed, text: [confirmed, String(event.partial || "").trim()].filter(Boolean).join(" ") };
+}
+
+// src/stt/nemotron/adapter.ts
+var nemotronAdapter = {
+  provider: "nemotron",
+  label: "Nemotron local",
+  createSession: createNemotronSession,
+  transcriptText
+};
+
+// src/gui-ps/dictation/controller.ts
+function createDictationController(rt, recorded = createRecordedAudio(rt)) {
+  const streaming = createStreaming(rt, recorded, nemotronAdapter);
+  const useStreaming = () => !recorded.active() && (streaming.active() || dictationTransport(rt.settings.stt.provider) === "streaming");
+  return {
+    target: recorded.target,
+    syncSettings: streaming.syncSettings,
+    get state() {
+      return useStreaming() ? streaming.state() : recorded.state;
+    },
+    active: () => useStreaming() ? streaming.active() : recorded.active(),
+    recording: () => useStreaming() ? streaming.recording() : recorded.recording(),
+    toggle: (submit = false) => useStreaming() ? streaming.toggle(submit) : recorded.toggle(submit),
+    finish: (submit) => useStreaming() ? streaming.stop(submit) : recorded.finish(submit),
+    discard: () => useStreaming() ? streaming.discard() : recorded.discard(),
+    retry: () => useStreaming() ? streaming.toggle() : recorded.retry(),
+    dispose() {
+      streaming.dispose();
+      recorded.dispose();
+    }
   };
 }
 
@@ -684,7 +1313,6 @@ function installDictationEnter(rt, dictate) {
     try {
       if (!S.Composer.Active() || S.Composer.Delivery() == null) return false;
       if (S.Composer.Composing() || S.Composer.Picker() || S.Dialog.AnyOpen()) return false;
-      if (!S.Composer.Focused()) return false;
       return true;
     } catch {
       return false;
@@ -695,7 +1323,7 @@ function installDictationEnter(rt, dictate) {
     try {
       if (dictate.state.phase === "recording") return dictate.state.target === dictate.target();
       if (dictate.state.phase !== "idle" || dictate.state.pending) return false;
-      return typeof S.Composer.IsEmpty === "function" ? S.Composer.IsEmpty() : !S.Composer.Text().trim();
+      return true;
     } catch {
       return false;
     }
@@ -710,6 +1338,7 @@ function installDictationEnter(rt, dictate) {
     enabled: () => available() && canDictate(),
     run: () => {
       if (!available() || !canDictate()) return false;
+      if (!S.Composer.Focused()) S.Composer.Focus();
       if (dictate.state.phase === "recording") void dictate.finish(true);
       else void dictate.toggle(false);
     }
@@ -2216,7 +2845,7 @@ function installComposerControls(rt, dictate, reading) {
         buttons.push(button("voice-transcribe", {
           icon: "check",
           label: "S\xF3 transcrever",
-          help: "S\xF3 transcrever",
+          help: "Parar o ditado e manter o texto sem enviar",
           onPress: () => {
             void dictate.finish(false);
             S.Composer.Focus();
@@ -2317,9 +2946,150 @@ function installComposerControls(rt, dictate, reading) {
   };
 }
 
+// src/model-catalog.ts
+var LOCAL_MODELS = {
+  libra: { title: "Modelo Libra TTS", description: "Leitura em voz alta, com oito vozes. Cerca de 1 GB de modelos, al\xE9m das depend\xEAncias.", ready: "libraReady" },
+  whisper: { title: "Modelo Whisper", description: "Large V3 Turbo Q5: transcreve ap\xF3s gravar. Modelo de 547 MiB, al\xE9m do runtime.", ready: "whisperReady" },
+  nemotron: { title: "Modelo Nemotron", description: "Ditado em streaming cont\xEDnuo. Download de 453 MiB. Mac Apple Silicon ou Linux x64; PortAudio no Linux.", ready: "nemotronReady" }
+};
+function installActive(phase) {
+  return phase === "running" || phase === "cancelling";
+}
+
+// src/gui-ps/model-install.ts
+function createModelInstallControls(rt) {
+  let status;
+  let busy = false;
+  let error = "";
+  let disposed = false;
+  let watching = false;
+  let version = 0;
+  let request = 0;
+  let details = "";
+  const refresh = () => {
+    version++;
+    if (!disposed) rt.refresh();
+  };
+  async function read() {
+    const token = ++request;
+    const next = await rt.rpc("localModelInstallStatus", {});
+    if (disposed || token !== request) return;
+    status = next;
+    error = "";
+    refresh();
+  }
+  async function watch() {
+    if (watching || disposed) return;
+    watching = true;
+    try {
+      while (!disposed && installActive(status?.job.phase)) {
+        await task.wait(1);
+        if (disposed) break;
+        await read();
+      }
+    } catch (cause) {
+      error = `N\xE3o foi poss\xEDvel atualizar a instala\xE7\xE3o: ${errorMessage(cause)}`;
+      refresh();
+    } finally {
+      watching = false;
+    }
+  }
+  async function check() {
+    if (busy || disposed) return;
+    busy = true;
+    refresh();
+    try {
+      await read();
+      task.spawn(watch);
+    } catch (cause) {
+      error = errorMessage(cause);
+    } finally {
+      busy = false;
+      refresh();
+    }
+  }
+  async function action(method, input = {}) {
+    if (busy || disposed) return;
+    busy = true;
+    error = "";
+    request++;
+    refresh();
+    try {
+      const next = await rt.rpc(method, input);
+      if (disposed) return;
+      status = next;
+      task.spawn(watch);
+    } catch (cause) {
+      error = errorMessage(cause);
+    } finally {
+      busy = false;
+      refresh();
+    }
+  }
+  task.spawn(check);
+  function render(component, use) {
+    const model = LOCAL_MODELS[component];
+    const job = status?.job;
+    const active = installActive(job?.phase);
+    const own = job?.component === component;
+    const ready = !!status?.setup[model.ready];
+    const supported = !!status?.setup.supported && (component !== "nemotron" || status.nemotronSupported);
+    const retry = own && ["failed", "cancelled"].includes(job.phase);
+    let note = error || (own && job.phase !== "idle" ? job.message : ready ? "Instalado." : "N\xE3o instalado.");
+    if (own && job.phase === "failed") note = `Falha na instala\xE7\xE3o: ${job.message}`;
+    if (active && !own) note = ready ? "Instalado. Outra instala\xE7\xE3o est\xE1 em andamento." : "Aguarde a instala\xE7\xE3o em andamento.";
+    if (!status && !error) note = "Verificando instala\xE7\xE3o\u2026";
+    if (status && !supported) note = "Instala\xE7\xE3o dispon\xEDvel no Mac Apple Silicon e Linux x64.";
+    const buttons = [];
+    if (!status || error) {
+      buttons.push(ui.button({ key: `model-${component}-refresh`, text: "Atualizar", disabled: busy, onPress: () => void check() }));
+    } else if (own && active) {
+      buttons.push(ui.button({
+        key: `model-${component}-cancel`,
+        text: job.phase === "cancelling" ? "Cancelando\u2026" : "Cancelar",
+        disabled: busy || job.phase === "cancelling",
+        onPress: () => void action("localModelInstallCancel")
+      }));
+    } else {
+      buttons.push(ui.button({
+        key: `model-${component}-install`,
+        text: retry ? "Tentar novamente" : ready ? use ? "Usar" : "Instalado" : "Instalar modelo",
+        disabled: busy || active || !supported || ready && !use && !retry,
+        onPress: () => {
+          if (ready && use && !retry) use();
+          else void action("localModelInstall", { component });
+        }
+      }));
+    }
+    if (own && job.details) buttons.push(ui.button({
+      key: `model-${component}-details`,
+      text: details === component ? "Ocultar detalhes" : "Detalhes",
+      onPress: () => {
+        details = details === component ? "" : component;
+        refresh();
+      }
+    }));
+    return ui.col({ key: `model-install-${component}`, w: "full", gap: 6 }, [
+      ui.settingsRow({
+        key: `row-model-install-${component}`,
+        id: `model-install-${component}`,
+        title: model.title,
+        description: `${model.description}
+${note}`
+      }, ui.row({ key: `model-${component}-actions`, gap: 6, align: "center" }, buttons)),
+      ...details === component && own && job.details ? [ui.text(job.details, { key: `model-${component}-log`, size: 12, color: "text-weak", wrap: true })] : []
+    ]);
+  }
+  return { render, key: () => version, dispose() {
+    disposed = true;
+    request++;
+  } };
+}
+
 // src/gui-ps/settings-view.ts
 var providerOptions = [
   { value: "whisper", label: "Whisper local (gerenciado pelo plugin)" },
+  { value: "nemotron", label: "Nemotron local (ditado em streaming)" },
   { value: "openrouter", label: "OpenRouter" },
   { value: "groq", label: "Groq" },
   { value: "local", label: "Local server" }
@@ -2349,10 +3119,10 @@ function settingsSelect(props) {
     ui.select(selectProps)
   ]);
 }
-var SETUP_COMMAND = "curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh | sh";
 function createSettingsPage(ctx, rt) {
   const S = rt.S;
   const fields = /* @__PURE__ */ new Map();
+  const modelInstalls = createModelInstallControls(rt);
   const state = {
     models: [],
     voices: [],
@@ -2361,8 +3131,6 @@ function createSettingsPage(ctx, rt) {
     micLevel: 0,
     micActive: false,
     micError: "",
-    setup: void 0,
-    setupChecking: false,
     loadToken: 0,
     lastSelection: "",
     micCapture: null,
@@ -2464,20 +3232,6 @@ function createSettingsPage(ctx, rt) {
       task.spawn(refreshLists);
     }
   }
-  async function checkSetup() {
-    state.setupChecking = true;
-    rt.refresh();
-    try {
-      state.setup = await rt.rpc("localSetupStatus", {});
-    } catch {
-      state.setup = void 0;
-      rt.toastError("N\xE3o foi poss\xEDvel verificar os modelos locais.");
-    } finally {
-      state.setupChecking = false;
-      rt.refresh();
-    }
-  }
-  task.spawn(checkSetup);
   async function playSample() {
     if (state.playingSample) return;
     state.playingSample = true;
@@ -2537,13 +3291,13 @@ function createSettingsPage(ctx, rt) {
     rt.refresh();
   }
   function dispose() {
+    modelInstalls.dispose();
     stopMicTest();
   }
   function render(view) {
     const micWidth = Math.max(0, Math.min(100, Math.round(state.micLevel * 400)));
-    const setupKey = state.setup ? `${state.setup.supported ? 1 : 0}${state.setup.libraReady ? 1 : 0}${state.setup.whisperReady ? 1 : 0}` : "?";
     const editorsKey = Array.from(fields.values()).map((field) => field.editor.Version()).join(",");
-    return view.Memo("voice-settings", `${rt.sig.Version()}|${editorsKey}|${state.loading}|${state.playingSample}|${state.micActive}|${micWidth}|${state.micError}|${state.setupChecking}|${setupKey}|${state.models.length}|${state.voices.length}`, () => {
+    return view.Memo("voice-settings", `${rt.sig.Version()}|${editorsKey}|${state.loading}|${state.playingSample}|${state.micActive}|${micWidth}|${state.micError}|${modelInstalls.key()}|${state.models.length}|${state.voices.length}`, () => {
       const current = settings();
       const stt = s();
       const tts = t();
@@ -2570,30 +3324,6 @@ function createSettingsPage(ctx, rt) {
           })
         )
       ];
-      const setupStatus = state.setup ? `${state.setup.supported ? "Plataforma suportada." : "Plataforma n\xE3o suportada."} Libra: ${state.setup.libraReady ? "arquivos presentes" : "n\xE3o preparado"}. Whisper: ${state.setup.whisperReady ? "arquivos presentes" : "n\xE3o preparado"}.` : "Verificando instala\xE7\xE3o...";
-      const rowsSetup = [
-        row(
-          "setup-command",
-          "Instalador recomendado",
-          `Execute no terminal: ${SETUP_COMMAND}. O comando instala o plugin no OpenCode e prepara Node.js, Python, Libra e Whisper usando os arquivos do pacote baixado pelo pr\xF3prio OpenCode. Os downloads podem ser retomados se forem interrompidos.`
-        ),
-        row(
-          "setup-requirements",
-          "Pr\xE9-requisitos",
-          "Mac Apple Silicon ou Ubuntu/Linux x64 com NVIDIA; shell, curl, tar e Git. Node.js e Python s\xE3o preparados pelo setup. O Whisper usa runtime pr\xE9-compilado, sem CMake ou CUDA Toolkit; no Linux exige driver NVIDIA compat\xEDvel e bibliotecas de execu\xE7\xE3o do sistema. N\xE3o h\xE1 pacote Linux ARM64. O setup n\xE3o usa sudo nem altera pacotes do sistema."
-        ),
-        row(
-          "setup-status",
-          "Estado dos componentes",
-          setupStatus,
-          ui.button({
-            key: "setup-refresh",
-            text: state.setupChecking ? "Verificando..." : "Atualizar estado",
-            disabled: !!state.setupChecking,
-            onPress: () => void checkSetup()
-          })
-        )
-      ];
       const models = state.models;
       const voices = state.voices;
       const modelOptions = withCurrent(
@@ -2607,7 +3337,7 @@ function createSettingsPage(ctx, rt) {
         voices.map((voice) => ({ value: voice.shortName, label: voice.shortName })),
         tts.voice
       );
-      const modelRow = stt.provider === "whisper" ? row("stt-model-whisper", "Whisper Large V3 Turbo Q5", "O plugin carrega o modelo ao iniciar e o mant\xE9m em mem\xF3ria entre transcri\xE7\xF5es.") : textRow(
+      const modelRow = stt.provider === "whisper" || stt.provider === "nemotron" ? null : textRow(
         "stt-model",
         "Model",
         "Exact model id, or pick from the list.",
@@ -2641,15 +3371,17 @@ function createSettingsPage(ctx, rt) {
             w: 280
           })
         ),
-        modelRow,
+        ...stt.provider === "whisper" || stt.provider === "nemotron" ? [modelInstalls.render(stt.provider)] : [],
+        ...modelRow ? [modelRow] : [],
         row(
           "stt-language",
           "Language",
-          "ISO 639-1 code, or auto-detect.",
+          stt.provider === "nemotron" ? "Automatically detected language." : "ISO 639-1 code, or auto-detect.",
           settingsSelect({
             key: "stt-language-select",
             options: languageOptions,
-            value: stt.language,
+            value: stt.provider === "nemotron" ? "" : stt.language,
+            disabled: stt.provider === "nemotron",
             onChange: (event) => patchStt({ language: event.value }),
             label: "Language",
             w: 220
@@ -2783,6 +3515,7 @@ function createSettingsPage(ctx, rt) {
       ];
       if (tts.engine === "libra") {
         rowsTts.push(
+          modelInstalls.render("libra"),
           row(
             "tts-voice",
             "Voz",
@@ -2940,7 +3673,6 @@ function createSettingsPage(ctx, rt) {
         [
           ui.col({ key: "voice-settings-col", w: "full", gap: 18 }, [
             ui.settingsList({ key: "list-enabled", title: "Plugin de voz" }, rowsEnabled),
-            ui.settingsList({ key: "list-setup", title: "Instala\xE7\xE3o local de voz" }, rowsSetup),
             ui.settingsList({ key: "list-stt", title: "Speech to Text (dictation)" }, rowsStt),
             ui.settingsList({ key: "list-tts", title: "Text to Speech" }, rowsTts)
           ])
@@ -2955,7 +3687,7 @@ function createSettingsPage(ctx, rt) {
 module.exports = plugin.defineWindow((ctx) => {
   const S = ctx.services;
   const rt = createRuntime(ctx);
-  const dictate = createDictation(rt);
+  const dictate = createDictationController(rt);
   const player = createPlayer(rt);
   const readings = createReadings(rt, player);
   const settingsPage = createSettingsPage(ctx, rt);
@@ -2965,6 +3697,7 @@ module.exports = plugin.defineWindow((ctx) => {
     player.hold(held);
   };
   rt.afterSettings = (previous, next) => {
+    dictate.syncSettings();
     if (!next.enabled) {
       readings.autoCancel();
       readings.clear();

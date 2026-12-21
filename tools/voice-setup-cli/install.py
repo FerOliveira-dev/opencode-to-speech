@@ -1,5 +1,8 @@
-"""Explicit, resumable setup for the Libra and Whisper local runtimes."""
+"""Explicit, resumable setup for Libra and the selected local dictation runtime."""
 import argparse
+import ctypes
+import ctypes.util
+import fcntl
 import hashlib
 import http.client
 import io
@@ -8,10 +11,12 @@ import os
 import platform
 import re
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.request
@@ -30,6 +35,13 @@ LIBRA_SOURCE_FILES = ("__init__.py", "api.py", "config.py", "frontend.py", "prom
 LIBRA_MODEL_FILES = ("config.json", "tokenizer.json", "model.safetensors", "codec.safetensors",
                      "frontend/en_lexicon.tsv", "frontend/en_acronyms.txt", "frontend/zh_rare_tokens.json")
 WHISPER_MODEL_FILE = "ggml-large-v3-turbo-q5_0.bin"
+NEMOTRON_MODEL = "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11"
+NEMOTRON_ARCHIVE = NEMOTRON_MODEL + ".tar.bz2"
+NEMOTRON_SHA256 = "a81909a1780d84cff16d73c15e13e67d9d81d8839faf14870d507d8499f7a61a"
+NEMOTRON_BYTES = 475273363
+NEMOTRON_FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
+SHERPA_ONNX_VERSION = "2.0.4"
+SOUNDDEVICE_VERSION = "0.5.6"
 WHISPER_RUNTIME_VERSION = "0.0.12"
 WHISPER_RUNTIME_URL = f"https://github.com/OpenWhispr/whisper.cpp/releases/download/{WHISPER_RUNTIME_VERSION}"
 WHISPER_RUNTIMES = {
@@ -145,7 +157,7 @@ def report(message):
 
 def run(command):
     # Do not forward shell environment credentials to installers.
-    environment = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LANG", *NETWORK_ENVIRONMENT) if key in os.environ}
+    environment = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LANG", "XDG_RUNTIME_DIR", *NETWORK_ENVIRONMENT) if key in os.environ}
     # pip uses PIP_CERT (or Requests' bundle overrides), not SSL_CERT_FILE.
     if environment.get("SSL_CERT_FILE") and not any(environment.get(key) for key in ("PIP_CERT", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")):
         environment["PIP_CERT"] = environment["SSL_CERT_FILE"]
@@ -367,6 +379,97 @@ def whisper_request(port, path, body=None, boundary=None):
         connection.close()
 
 
+def check_nemotron_platform():
+    target = (platform.system(), platform.machine())
+    if target not in (("Darwin", "arm64"), ("Linux", "x86_64")):
+        raise ValueError("Nemotron suporta Mac Apple Silicon e Linux x64.")
+    if target[0] == "Linux":
+        library = ctypes.util.find_library("portaudio")
+        try:
+            if not library:
+                raise OSError("PortAudio não encontrado")
+            ctypes.CDLL(library)
+        except OSError as error:
+            raise ValueError("PortAudio ausente ou incompatível. Instale a biblioteca de áudio do sistema (libportaudio2 no Ubuntu) e tente novamente. O setup não instala pacotes do sistema.") from error
+
+
+def install_nemotron_model(archive, root):
+    """Stage only regular files under the expected root; never overwrite a model."""
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / NEMOTRON_MODEL
+    with tempfile.TemporaryDirectory(prefix=".nemotron-", dir=root) as temporary:
+        stage = Path(temporary)
+        seen = set()
+        total = 0
+        # Stream the bzip archive once, rather than decompressing it for each file.
+        with tarfile.open(archive, mode="r|bz2") as package:
+            for member in package:
+                path = Path(member.name)
+                if (path.is_absolute() or ".." in path.parts or not path.parts
+                        or path.parts[0] != NEMOTRON_MODEL or member.name in seen
+                        or not (member.isdir() or member.isfile())):
+                    raise ValueError("Conteúdo inesperado no pacote Nemotron.")
+                seen.add(member.name)
+                total += member.size
+                if len(seen) > 128 or member.size < 0 or total > 1024 * 1024 * 1024:
+                    raise ValueError("Pacote Nemotron excedeu os limites permitidos.")
+                output = stage / path
+                if member.isdir():
+                    output.mkdir(parents=True, exist_ok=True)
+                else:
+                    output.parent.mkdir(parents=True, exist_ok=True)
+                    with package.extractfile(member) as source, output.open("xb") as destination:
+                        shutil.copyfileobj(source, destination)
+        model = stage / NEMOTRON_MODEL
+        required = (*NEMOTRON_FILES, "test_wavs/fr.wav", "README.md")
+        if missing_files(model, required):
+            raise ValueError("Pacote Nemotron incompleto; instalação existente preservada.")
+        if target.exists():
+            for name in required:
+                existing = target / name
+                expected = model / name
+                if not existing.is_file() or existing.is_symlink():
+                    raise ValueError("Modelo Nemotron existente incompleto; foi preservado.")
+                with existing.open("rb") as left, expected.open("rb") as right:
+                    if hashlib.file_digest(left, "sha256").digest() != hashlib.file_digest(right, "sha256").digest():
+                        raise ValueError("Modelo Nemotron existente modificado; foi preservado.")
+            report("Reutilizando modelo Nemotron verificado.")
+        else:
+            notices = Path(__file__).resolve().parents[1] / "nemotron-local"
+            for name in ("LICENSE-OpenMDW-1.1.txt", "NOTICE.md"):
+                shutil.copyfile(notices / name, model / name)
+            model.rename(target)
+    return target
+
+
+def prepare_nemotron(base):
+    check_nemotron_platform()
+    directory = base / "nemotron"
+    directory.mkdir(parents=True, exist_ok=True)
+    archive = directory / NEMOTRON_ARCHIVE
+    verified_download(f"{MODEL_RELEASE_URL}/{NEMOTRON_ARCHIVE}", archive, NEMOTRON_SHA256, NEMOTRON_BYTES)
+    model = install_nemotron_model(archive, directory)
+    python = directory / ".venv/bin/python"
+    if not python.exists():
+        if (directory / ".venv").exists():
+            raise ValueError("Ambiente Nemotron incompleto; foi preservado.")
+        run([sys.executable, "-m", "venv", str(directory / ".venv")])
+    report("Instalando runtime Nemotron isolado (sherpa-onnx/CPU).")
+    run([str(python), "-m", "pip", "install", f"sherpa-onnx=={SHERPA_ONNX_VERSION}",
+         f"sounddevice=={SOUNDDEVICE_VERSION}", "numpy>=1.24"])
+    # Importing validates the audio dependency without opening the microphone.
+    try:
+        run([str(python), "-c", "import sounddevice"])
+    except subprocess.CalledProcessError as error:
+        raise ValueError("O runtime de áudio não inicializou. Verifique o serviço de áudio da sessão; o erro completo está em Detalhes.") from error
+    report("Validando carregamento e transcrição Nemotron offline, sem acessar o microfone.")
+    validate = Path(__file__).resolve().parents[1] / "nemotron-local/validate.py"
+    run([str(python), str(validate), str(model)])
+    pending = directory / "capture.json.tmp"
+    pending.write_text(json.dumps({"backend": "sounddevice", "version": SOUNDDEVICE_VERSION, "streaming": True}) + "\n")
+    pending.replace(directory / "capture.json")
+
+
 def preflight(components, base):
     backend_for(platform.system(), platform.machine())
     if not (3, 11) <= sys.version_info[:2] <= (3, 13):
@@ -375,6 +478,8 @@ def preflight(components, base):
     libra_source = base / "libra-tts/source"
     if "whisper" in components:
         whisper_runtime()
+    if "nemotron" in components:
+        check_nemotron_platform()
     needs_git = "libra" in components and not libra_source.exists()
     if needs_git and not shutil.which("git"):
         raise ValueError("Git não encontrado. Instale Git e tente novamente.")
@@ -387,35 +492,59 @@ def preflight(components, base):
             check_cuda()
 
 
-def prepare_all(base):
-    components = ("libra", "whisper")
-    report("Verificando os pré-requisitos para Libra e Whisper antes de instalar.")
+def prepare_all(base, stt="whisper"):
+    if stt not in ("whisper", "nemotron"):
+        raise ValueError("Escolha whisper ou nemotron.")
+    components = ("libra", stt)
+    report(f"Verificando os pré-requisitos para Libra e {stt} antes de instalar.")
     preflight(components, base)
     report("Pré-checagem concluída. Preparando Libra (1/2).")
     prepare_libra(base)
-    report("Libra validado. Preparando Whisper (2/2).")
-    prepare_whisper(base)
-    report("Libra e Whisper foram preparados e validados.")
+    report(f"Libra validado. Preparando {stt} (2/2).")
+    (prepare_whisper if stt == "whisper" else prepare_nemotron)(base)
+    save_stt_selection(base, stt)
+    report(f"Libra e {stt} foram preparados e validados.")
+    report("Configurações de ditado já salvas no OpenCode são preservadas; escolha o provedor em Settings → Voice se necessário.")
+
+
+def save_stt_selection(base, stt):
+    base.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=base, prefix=".stt-", delete=False) as output:
+        json.dump({"provider": stt}, output)
+    Path(output.name).replace(base / "stt.json")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("component", choices=["all", "libra", "whisper"])
+    parser.add_argument("component", choices=["all", "libra", "whisper", "nemotron"])
+    parser.add_argument("--stt", choices=["whisper", "nemotron"], default="whisper",
+                        help="Ditado preparado junto com Libra quando component=all")
     parser.add_argument("--confirm", action="store_true")
     parser.add_argument("--destination", type=Path, help="Diretório isolado para testar sem alterar a instalação atual")
     args = parser.parse_args()
     if not args.confirm:
-        parser.error("Downloads e instalação exigem --confirm. A execução de 'all' prepara ambos os modelos locais.")
+        parser.error("Downloads e instalação exigem --confirm. 'all' prepara Libra e o ditado escolhido com --stt.")
     base = (args.destination or Path.home() / ".local/share/opencode/voice-models").expanduser().resolve()
-    if args.component == "all":
-        prepare_all(base)
-    else:
-        preflight((args.component,), base)
-        (prepare_libra if args.component == "libra" else prepare_whisper)(base)
-        report("Preparação concluída")
+    base.mkdir(parents=True, exist_ok=True)
+    with (base / ".install.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("Já existe outra instalação de modelos em andamento. Aguarde a conclusão.") from error
+        if args.component == "all":
+            prepare_all(base, args.stt)
+        else:
+            preflight((args.component,), base)
+            {"libra": prepare_libra, "whisper": prepare_whisper, "nemotron": prepare_nemotron}[args.component](base)
+            if args.component in ("whisper", "nemotron"):
+                save_stt_selection(base, args.component)
+            report("Preparação concluída")
 
 
 if __name__ == "__main__":
+    def interrupted(_signal, _frame):
+        raise InterruptedError("Instalação interrompida; downloads parciais preservados.")
+    signal.signal(signal.SIGTERM, interrupted)
     try:
         main()
     except Exception as error:

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { setupStatus, setupSupported } from "../src/local-setup.ts"
+import { installedSttProvider, setupStatus, setupSupported } from "../src/local-setup.ts"
 
 const REQUIRED = [
   "libra-tts/.venv/bin/python",
@@ -48,11 +48,107 @@ test("setup status only marks models ready when every required local file is non
   }
 })
 
+test("Nemotron setup status requires its isolated Python and all four model files", () => {
+  const root = mkdtempSync(join(tmpdir(), "voice-nemotron-status-"))
+  try {
+    const model = join(root, "nemotron/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11")
+    assert.equal(setupStatus(root).nemotronReady, false)
+    for (const file of [join(root, "nemotron/.venv/bin/python"), join(root, "nemotron/capture.json"), ...["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"].map(name => join(model, name))]) {
+      mkdirSync(join(file, ".."), { recursive: true })
+      writeFileSync(file, "fixture")
+    }
+    assert.equal(setupStatus(root).nemotronReady, true)
+    writeFileSync(join(model, "tokens.txt"), "")
+    assert.equal(setupStatus(root).nemotronReady, false)
+    assert.equal(setupStatus(root).whisperReady, false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("installed selection is isolated, validated and never enables Nemotron on unsupported hosts", () => {
+  const root = mkdtempSync(join(tmpdir(), "voice-stt-selection-"))
+  try {
+    assert.equal(installedSttProvider(root), "whisper")
+    for (const content of ["invalid json", '{"provider":"remote"}', '{"provider":"whisper"}']) {
+      writeFileSync(join(root, "stt.json"), content)
+      assert.equal(installedSttProvider(root), "whisper")
+    }
+    writeFileSync(join(root, "stt.json"), '{"provider":"nemotron"}')
+    assert.equal(installedSttProvider(root), setupSupported(process.platform, process.arch) ? "nemotron" : "whisper")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("setup rejects invalid STT choices before provisioning runtimes", () => {
+  for (const args of [["--stt"], ["--stt", "unknown"]]) {
+    const result = spawnSync("sh", ["setup.sh", ...args], { encoding: "utf8" })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /--stt exige whisper ou nemotron/)
+  }
+})
+
+test("setup asks which dictation to install, recommending Nemotron and keeping Whisper as stable", () => {
+  const source = readFileSync("setup.sh", "utf8").split("\nMODE=")[0]
+  const root = mkdtempSync(join(tmpdir(), "voice-stt-prompt-"))
+  const run = (inputFile, variables) => spawnSync("sh", ["-s"], {
+    encoding: "utf8",
+    input: `${source}
+${variables}
+choose_stt ${JSON.stringify(inputFile)} /dev/null
+printf 'STT=%s\\n' "$STT"
+`,
+  })
+  try {
+    let index = 0
+    for (const [input, expected] of [["\n", "nemotron"], ["1\n", "nemotron"], ["nemotron\n", "nemotron"], ["2\n", "whisper"], ["whisper\n", "whisper"]]) {
+      const choice = join(root, `choice-${index++}`)
+      writeFileSync(choice, input)
+      const result = run(choice, 'COMPONENT=all\nNODE_PLATFORM=darwin-arm64\nSTT=""')
+      assert.equal(result.status, 0, result.stderr)
+      assert.match(result.stdout, /Nemotron \(recomendado\)/)
+      assert.match(result.stdout, /Whisper \(estável\)/)
+      assert.ok(result.stdout.includes(`STT=${expected}`), result.stdout)
+    }
+
+    const invalidChoice = join(root, "invalid-choice")
+    writeFileSync(invalidChoice, "3\n")
+    const invalid = run(invalidChoice, 'COMPONENT=all\nNODE_PLATFORM=linux-x64\nSTT=""')
+    assert.notEqual(invalid.status, 0)
+    assert.match(invalid.stderr, /opção inválida/)
+
+    const explicit = run(join(root, "missing-tty"), 'COMPONENT=all\nNODE_PLATFORM=darwin-arm64\nSTT="nemotron"')
+    assert.equal(explicit.status, 0, explicit.stderr)
+    assert.match(explicit.stdout, /STT=nemotron/)
+    assert.doesNotMatch(explicit.stdout, /Escolha o ditado/)
+
+    const noTerminal = run(join(root, "missing-tty"), 'COMPONENT=all\nNODE_PLATFORM=linux-x64\nSTT=""')
+    assert.equal(noTerminal.status, 0, noTerminal.stderr)
+    assert.match(noTerminal.stdout, /Sem terminal interativo; usando Whisper \(estável\)/)
+    assert.match(noTerminal.stdout, /STT=whisper/)
+
+    const unsupported = run(join(root, "missing-tty"), 'COMPONENT=all\nNODE_PLATFORM=linux-arm64\nSTT=""')
+    assert.equal(unsupported.status, 0, unsupported.stderr)
+    assert.match(unsupported.stdout, /Nemotron não é suportado nesta plataforma; usando Whisper \(estável\)/)
+    assert.match(unsupported.stdout, /STT=whisper/)
+
+    const singleComponent = run(join(root, "missing-tty"), 'COMPONENT=whisper\nNODE_PLATFORM=darwin-arm64\nSTT=""')
+    assert.equal(singleComponent.status, 0, singleComponent.stderr)
+    assert.match(singleComponent.stdout, /STT=\n/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test("voice-setup help explains the explicit all-model setup command", () => {
   const result = spawnSync(process.execPath, ["tools/voice-setup-cli/bin/voice-setup.js", "--help"], { encoding: "utf8" })
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /\.\/setup/)
-  assert.match(result.stdout, /both voice models/)
+  assert.match(result.stdout, /selected dictation model/)
+  assert.match(result.stdout, /--stt whisper\|nemotron/)
+  assert.match(result.stdout, /Nemotron \(recommended, streaming\)/)
+  assert.match(result.stdout, /Whisper \(stable, recorded audio\)/)
 })
 
 test("root setup help documents the one-command bootstrap", () => {
@@ -61,6 +157,8 @@ test("root setup help documents the one-command bootstrap", () => {
   assert.match(result.stdout, /opencode plugin add/)
   assert.match(result.stdout, /setup\.sh/)
   assert.match(result.stdout, /--bootstrap-only/)
+  assert.match(result.stdout, /Nemotron \(recomendado, streaming contínuo\)/)
+  assert.match(result.stdout, /Whisper \(estável, áudio gravado\)/)
 })
 
 test("setup selects branches by OpenCode version without requiring a 2.0 tag", () => {
@@ -99,7 +197,8 @@ test("OpenCode package ships its setup files without a Git preparation build scr
   assert.ok(packageJson.files.includes("setup.sh"))
   assert.ok(packageJson.files.includes("tools/voice-setup-cli/install.py"))
   assert.equal(packageJson.scripts.build, undefined)
-  assert.equal(typeof packageJson.scripts["build:dist"], "string")
+  assert.equal(typeof packageJson.scripts["build:gui"], "string")
+  assert.equal(packageJson.scripts["build:dist"], undefined)
 })
 
 const REVISION = "b".repeat(40)
@@ -177,7 +276,7 @@ case "$1 $2" in
 esac
 `, { mode: 0o755 })
       const destination = join(root, "isolated models")
-      const result = spawnSync("sh", ["-s", "--", "--destination", destination], {
+      const result = spawnSync("sh", ["-s", "--", "--destination", destination, "--stt", "whisper"], {
         input: readFileSync(new URL("../setup.sh", import.meta.url)),
         encoding: "utf8", env, cwd: root,
       })
@@ -189,12 +288,44 @@ esac
       // setup.sh uses pwd -P; the fixture may be reached through a symlink.
       if (linked) assert.notEqual(calls[1].args[0], expectedInstaller)
       assert.equal(realpathSync(calls[1].args[0]), realpathSync(expectedInstaller))
-      assert.deepEqual(calls[1].args.slice(1), ["all", "--confirm", "--destination", destination])
+      assert.deepEqual(calls[1].args.slice(1), ["all", "--confirm", "--stt", "whisper", "--destination", destination])
       assert.ok(existsSync(join(runtime, "installer-py3.12.12-truststore-0.10.5/bin/python")))
       assert.ok(existsSync(join(old, "setup.sh")))
       assert.match(result.stdout, new RegExp(`Executando revisão ${REVISION}`))
     } finally {
       rmSync(temporaryRoot, { recursive: true, force: true })
+    }
+  })
+}
+
+test("the installed Apple Silicon setup forwards explicit Nemotron selection to the installer", () => {
+  const root = mkdtempSync(join(tmpdir(), "voice-nemotron-selection-"))
+  try {
+    const { env, bin, events } = runtimeFixture(root)
+    writeFileSync(join(bin, "uname"), '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo arm64 ;; *) exit 1 ;; esac\n', { mode: 0o755 })
+    const result = spawnSync("sh", ["setup.sh", "--installed", "--stt", "nemotron", "--destination", join(root, "models")], { encoding: "utf8", env })
+    assert.equal(result.status, 0, result.stderr)
+    const calls = readFileSync(events, "utf8").trim().split("\n").map(JSON.parse)
+    assert.deepEqual(calls[1].args.slice(1), ["all", "--confirm", "--stt", "nemotron", "--destination", join(root, "models")])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+for (const component of ["libra", "whisper", "nemotron"]) {
+  test(`model actions install only ${component}, without prompting or installing both components`, () => {
+    const root = mkdtempSync(join(tmpdir(), "voice-single-model-"))
+    try {
+      const { env, bin, events } = runtimeFixture(root)
+      writeFileSync(join(bin, "uname"), '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo arm64 ;; *) exit 1 ;; esac\n', { mode: 0o755 })
+      const destination = join(root, "models")
+      const result = spawnSync("sh", ["setup.sh", "--installed", "--component", component, "--destination", destination], { encoding: "utf8", env })
+      assert.equal(result.status, 0, result.stderr)
+      const calls = readFileSync(events, "utf8").trim().split("\n").map(JSON.parse)
+      assert.deepEqual(calls[1].args.slice(1), [component, "--confirm", "--destination", destination])
+      assert.ok(!result.stdout.includes("Escolha o ditado"))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
     }
   })
 }
@@ -221,11 +352,11 @@ function cachedPackage(cache, bucket, generation, spec, revision, protocol = tru
   writeFileSync(join(root, "package-lock.json"), JSON.stringify({ packages: { [`node_modules/${name}`]: { resolved: `git+https://github.com/FerOliveira-dev/${name}.git#${revision}` } } }))
   writeFileSync(join(pkg, "package.json"), JSON.stringify({ name }))
   writeFileSync(join(pkg, "tools/voice-setup-cli/install.py"), "# fixture")
-  writeFileSync(join(pkg, "setup.sh"), `#!/bin/sh\n${protocol ? 'SETUP_PROTOCOL="2"\n' : ''}printf 'HANDOFF %s\\n' "$0" "$@"\n`)
+  writeFileSync(join(pkg, "setup.sh"), `#!/bin/sh\n${protocol ? 'SETUP_PROTOCOL="3"\n' : ''}printf 'HANDOFF %s\\n' "$0" "$@"\n`)
   return pkg
 }
 
-for (const scenario of ["updated", "hidden-lock", "malformed-lock", "stale", "wrong-lock", "missing-protocol", "update-fails", "cleanup-fails", "rejected"]) {
+for (const scenario of ["updated", "hidden-lock", "malformed-lock", "stale", "wrong-lock", "missing-protocol", "update-fails", "not-configured", "not-configured-stale", "cleanup-fails", "rejected"]) {
   test(`public piped bootstrap proves revision before cache handoff: ${scenario}`, () => {
     const root = mkdtempSync(join(tmpdir(), "voice-bootstrap-"))
     try {
@@ -239,7 +370,14 @@ if [ -n "$3" ]; then printf ' %s' "$3" >> "$MOCK_LOG"; fi
 printf '\\n' >> "$MOCK_LOG"
 case "$1 $2" in
   'plugin add') printf 'installed and added\\n'; exit 0 ;;
-  'plugin update') ${scenario === "update-fails" ? 'exit 1' : 'exit 0'} ;;
+  'plugin update')
+    case ${JSON.stringify(scenario)} in
+      update-fails) exit 1 ;;
+      not-configured|not-configured-stale)
+        printf 'Error: Plugin is not configured: %s\\n' "$3" >&2
+        exit 1 ;;
+      *) exit 0 ;;
+    esac ;;
   'plugin remove')
     if ${scenario === "cleanup-fails" ? 'true' : 'false'}; then exit 1; fi
     case "$3" in
@@ -258,7 +396,7 @@ esac
       cachedPackage(cache, "legacy", "999", "github:FerOliveira-dev/opencode-plugin-voice", "a".repeat(40))
       cachedPackage(cache, "other", "999", "github:other/opencode-to-speech", REVISION)
       let newest
-      if (scenario !== "stale") {
+      if (!["stale", "not-configured-stale"].includes(scenario)) {
         newest = cachedPackage(cache, "branch", "200", SPEC, scenario === "wrong-lock" ? "c".repeat(40) : REVISION, scenario !== "missing-protocol")
       }
       if (["hidden-lock", "malformed-lock"].includes(scenario)) {
@@ -281,9 +419,10 @@ esac
       const calls = readFileSync(log, "utf8").trim().split("\n")
       assert.equal(calls[0], `plugin add ${SPEC}`)
       assert.equal(calls[1], `plugin update ${SPEC}`)
-      if (!["updated", "hidden-lock", "malformed-lock", "rejected"].includes(scenario)) {
+      if (!["updated", "hidden-lock", "malformed-lock", "rejected", "not-configured"].includes(scenario)) {
         assert.notEqual(result.status, 0)
         assert.doesNotMatch(result.stdout, /HANDOFF/)
+        if (scenario === "not-configured-stale") assert.match(result.stderr, /reinicie-o e execute o setup novamente/)
       } else {
         assert.equal(calls[2], "debug paths")
         assert.deepEqual(calls.slice(3).sort(), [
@@ -293,6 +432,7 @@ esac
         ].sort())
         assert.equal(result.status, 0, result.stderr)
         assert.doesNotMatch(result.stdout, /is not configured/)
+        if (scenario === "not-configured") assert.match(result.stdout, /ainda não reconheceu o plugin adicionado/)
         assert.ok(result.stdout.includes(`HANDOFF ${newest}/setup.sh`), result.stdout)
         assert.match(result.stdout, /HANDOFF --installed-bootstrap-only/)
         assert.ok(result.stdout.includes(`HANDOFF ${join(root, "models isolated")}`))
@@ -313,15 +453,16 @@ for (const entrypoint of ["shell", "javascript"]) {
       const destination = join(root, "models with spaces")
       const command = entrypoint === "shell" ? "sh" : process.execPath
       const args = entrypoint === "shell" ? ["setup.sh", "--installed"] : ["tools/voice-setup-cli/bin/voice-setup.js"]
-      const result = spawnSync(command, [...args, "--destination", destination], {
+      const result = spawnSync(command, [...args, "--stt", "whisper", "--destination", destination], {
         encoding: "utf8",
-        env: { ...env, SSL_CERT_FILE: "/authorized/ca.pem", SSL_CERT_DIR: "/authorized/certs", HTTPS_PROXY: "http://proxy.test:3128", NO_PROXY: "localhost", SECRET_TOKEN: "private", PIP_TRUSTED_HOST: "unsafe.test" },
+        env: { ...env, XDG_RUNTIME_DIR: "/run/user/audio-session", SSL_CERT_FILE: "/authorized/ca.pem", SSL_CERT_DIR: "/authorized/certs", HTTPS_PROXY: "http://proxy.test:3128", NO_PROXY: "localhost", SECRET_TOKEN: "private", PIP_TRUSTED_HOST: "unsafe.test" },
       })
       assert.equal(result.status, 0, result.stderr)
       const calls = readFileSync(events, "utf8").trim().split("\n").map(JSON.parse)
       assert.deepEqual(calls[0].args, ["--system-certs", "pip", "install", "--python", join(runtime, "installer-py3.12.12-truststore-0.10.5/bin/python"), "truststore==0.10.5"])
-      assert.deepEqual(calls[1].args.slice(1), ["all", "--confirm", "--destination", destination])
+      assert.deepEqual(calls[1].args.slice(1), ["all", "--confirm", "--stt", "whisper", "--destination", destination])
       for (const call of calls) {
+        assert.equal(call.env.XDG_RUNTIME_DIR, "/run/user/audio-session")
         assert.equal(call.env.SSL_CERT_FILE, "/authorized/ca.pem")
         assert.equal(call.env.SSL_CERT_DIR, "/authorized/certs")
         assert.equal(call.env.HTTPS_PROXY, "http://proxy.test:3128")

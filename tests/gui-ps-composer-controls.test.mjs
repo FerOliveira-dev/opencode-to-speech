@@ -1,24 +1,17 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { runInNewContext } from "node:vm"
-import { build } from "esbuild"
+import { runCommonJs } from "./helpers/build-module.mjs"
 
-const bundle = await build({
-  entryPoints: ["src/gui-ps/composer-controls.ts"], bundle: true,
-  platform: "node", format: "cjs", write: false,
+const module = { exports: await runCommonJs({
+  entryPoints: ["src/gui-ps/composer-controls.ts"],
   external: ["@opencode/plugin", "@opencode/ui"],
-})
-
-const module = { exports: {} }
-runInNewContext(bundle.outputFiles[0].text, {
-  module,
-  exports: module.exports,
+}, {
   require: (name) => {
     if (name === "@opencode/ui") return ui()
     if (name === "@opencode/plugin") return {}
     throw new Error(`unexpected require: ${name}`)
   },
-})
+}) }
 
 function ui() {
   return {

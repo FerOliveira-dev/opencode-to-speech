@@ -1,12 +1,9 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
-import { build } from "esbuild"
+import { importBuild } from "./helpers/build-module.mjs"
 
-async function load(path) {
-  const bundle = await build({ entryPoints: [path], bundle: true, platform: "node", format: "esm", write: false })
-  return import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`)
-}
+const load = (path) => importBuild({ entryPoints: [path] })
 const [{ cleanForSpeech, stripMarkdown }, { speechBlocks }] = await Promise.all([load("src/tts.ts"), load("src/speech/blocks.ts")])
 
 test("Portuguese counted rates agree in gender and number before synthesis", () => {

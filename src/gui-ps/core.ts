@@ -114,7 +114,9 @@ export function createRuntime(ctx: any): Runtime {
       try {
         const loaded = await rt.rpc("getSettings")
         if (loaded) {
+          const previous = rt.settings
           rt.settings = normalizeSettings(loaded)
+          rt.afterSettings?.(previous, rt.settings)
           rt.refresh()
         }
       } catch {

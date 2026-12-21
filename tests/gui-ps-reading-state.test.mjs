@@ -1,19 +1,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { runInNewContext } from "node:vm"
-import { build } from "esbuild"
+import { runCommonJs } from "./helpers/build-module.mjs"
 
-async function load(path) {
-  const bundle = await build({
-    entryPoints: [path], bundle: true, platform: "node", format: "cjs",
-    external: ["@opencode/plugin", "@opencode/ui"], write: false,
-  })
-  const module = { exports: {} }
-  runInNewContext(bundle.outputFiles[0].text, {
-    module, exports: module.exports, require: () => ({}), AbortController,
-  })
-  return module.exports
-}
+const load = (path) => runCommonJs({
+  entryPoints: [path], external: ["@opencode/plugin", "@opencode/ui"],
+}, { require: () => ({}), AbortController })
 const { assistantTurnID } = await load("src/service.ts")
 const { createReadings, matchesReadingTurn } = await load("src/gui-ps/reading.ts")
 const flush = () => new Promise(setImmediate)

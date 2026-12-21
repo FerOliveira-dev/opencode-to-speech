@@ -2,7 +2,7 @@
 
 Plugin de voz independente para OpenCode. Inicialmente baseado em [NakamuraIA/opencode-plugin-voice](https://github.com/NakamuraIA/opencode-plugin-voice), de autoria de NakamuraIA. Os avisos de copyright originais e a licença MIT são preservados; veja a [origem e arquitetura do projeto](PROJECT.md).
 
-Libra TTS offline com streaming, oito vozes, estilos, normalização de fala em português, fila compartilhada, volume e atalho configurável para leitura automática. O ditado oferece Whisper local, OpenRouter, Groq e servidor de transcrição compatível com OpenAI.
+Libra TTS offline com streaming, oito vozes, estilos, normalização de fala em português, fila compartilhada, volume e atalho configurável para leitura automática. O ditado oferece Nemotron local em streaming contínuo, Whisper local, OpenRouter, Groq e servidor de transcrição compatível com OpenAI.
 
 **Libra é o único engine de Text-to-Speech. O pacote do plugin não embute pesos; eles são baixados separadamente da release versionada. Não há integrações internas de empresas, credenciais ou configurações pessoais.**
 
@@ -26,7 +26,20 @@ No terminal, execute este único comando:
 curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh | sh
 ```
 
-O comando pede ao OpenCode para instalar o plugin, localiza os arquivos do projeto baixados pelo próprio OpenCode e executa o setup dentro dessa pasta. Ele instala e valida Node.js 22 e Python 3.12 localmente, sem `sudo`, e prepara **Libra e Whisper**. Não é necessário clonar o projeto nem instalar Node.js ou Python antes. Use o OpenCode Desktop 2.x.
+O comando pede ao OpenCode para instalar o plugin, localiza os arquivos do projeto baixados pelo próprio OpenCode e executa o setup dentro dessa pasta. Ele instala e valida Node.js 22 e Python 3.12 localmente, sem `sudo`, e prepara **Libra e o motor de ditado escolhido**. Em Mac e Linux suportados, o setup pergunta qual ditado instalar: Nemotron (recomendado, streaming contínuo) ou Whisper (estável, áudio gravado). Pressionar Enter seleciona o Nemotron recomendado; sem terminal interativo, usa Whisper (estável). Não é necessário clonar o projeto nem instalar Node.js ou Python antes. Use o OpenCode Desktop 2.x.
+
+Para pré-definir a escolha (também funciona via pipe):
+
+```sh
+# Motor estável com áudio gravado:
+curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh | sh -s -- --stt whisper
+# Motor recomendado com streaming contínuo em Mac Apple Silicon ou Linux x64:
+curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh | sh -s -- --stt nemotron
+```
+
+O Nemotron usa captura de microfone em Python com `sounddevice` no macOS e no Linux nativos, sem exigir Swift ou Xcode. No Linux, requer a biblioteca PortAudio do sistema (`libportaudio2` no Ubuntu); o setup verifica essa dependência antes de baixar o modelo e nunca instala pacotes do sistema. O Libra é instalado para leitura em voz alta nos dois casos; o motor de ditado não escolhido não é baixado e instalações existentes não são removidas.
+
+O microfone permanece aberto durante cada ditado e alimenta uma única sessão de reconhecimento contínua diretamente em memória. Não há gravações em WAV, trechos gravados, codificação de áudio nem processos auxiliares de áudio nesse caminho. As revisões de texto são publicadas conforme o reconhecimento muda, sem esperar o fim da gravação. O silêncio não reinicia o reconhecedor. Estouro de áudio é informado explicitamente em vez de perder fala silenciosamente.
 
 O setup oferece suporte a **Mac com Apple Silicon** e **Ubuntu/Linux x64 com NVIDIA**. Requer `curl`, `tar`, uma ferramenta SHA-256 e Git. O Whisper usa um runtime pronto: não exige CMake, compilação C/C++ ou CUDA Toolkit. No Linux, continuam necessários o driver NVIDIA compatível (`nvidia-smi`) e as bibliotecas de execução C/C++ e OpenMP do sistema. O setup não instala drivers, Homebrew ou pacotes do sistema, e não usa `sudo`. Linux ARM64 não possui pacote pré-compilado suportado e gera erro explícito, sem compilar nem trocar para CPU silenciosamente. O pacote Mac é selecionado do upstream, mas ainda precisa de teste completo em hardware Mac.
 
@@ -36,7 +49,7 @@ Para instalar apenas os runtimes locais, sem baixar modelos:
 curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh | sh -s -- --bootstrap-only
 ```
 
-Você pode repetir o comando completo para retomar a instalação. Ele registra `github:FerOliveira-dev/opencode-to-speech#main` e chama o comando oficial `opencode plugin update` para esse alvo. Antes de delegar a execução, compara a revisão Git do lockfile instalado com `main`, confere o protocolo do instalador e informa a revisão executada. Datas do cache e mensagens “installed and added” não comprovam atualização. Se a atualização ou a conferência falhar, o setup para sem executar a cópia antiga; o script não apaga arquivos do cache. Somente registros obsoletos deste projeto são migrados. A tela **Settings → Voice** apenas informa se os arquivos necessários estão presentes.
+Você pode repetir o comando completo para retomar a instalação. Ele registra `github:FerOliveira-dev/opencode-to-speech#main` e chama o comando oficial `opencode plugin update` para esse alvo. Antes de delegar a execução, compara a revisão Git do lockfile instalado com `main`, confere o protocolo do instalador e informa a revisão executada. Se um OpenCode já em execução ainda não tiver recarregado o registro recém-adicionado, o `plugin update` pode informar que o plugin não está configurado; o setup não aceita isso como prova de sucesso e só continua se o cache já contiver a revisão exata esperada e o protocolo correto. Caso contrário, ele para sem executar a cópia antiga e pede para reiniciar o OpenCode e repetir. Datas do cache e mensagens “installed and added” não comprovam atualização. O script não apaga arquivos do cache e somente registros obsoletos deste projeto são migrados. A tela **Settings → Voice** apenas informa se os arquivos necessários estão presentes.
 
 O instalador Python tem ambiente próprio, com `truststore==0.10.5` explícito, preparado pelo uv com certificados do sistema antes de existir um ambiente Libra. As requisições HTTPS usam contexto SSL explícito com verificação, sem injeção global. Uma lista restrita preserva certificados e proxies autorizados, incluindo `SSL_CERT_FILE`, `SSL_CERT_DIR` e proxies em maiúsculas/minúsculas; credenciais alheias e opções de desativação de TLS não são repassadas aos instaladores. Overrides explícitos de CA no Python substituem as raízes padrão e precisam ser válidos. Versões de Node, Python e Libra/CUDA, hashes dos modelos e diretórios padrão do Ubuntu não foram alterados.
 
@@ -44,7 +57,9 @@ Para validar um checkout isoladamente, sem alterar a instalação de voz ou os r
 
 O Libra instala um ambiente Python isolado e baixa cerca de 1 GB de pesos. O Whisper baixa o modelo `large-v3-turbo-q5_0` (cerca de 547 MiB) e o runtime fixado do [OpenWhispr 0.0.12](https://github.com/OpenWhispr/whisper.cpp/releases/tag/0.0.12). O pacote Linux CUDA tem cerca de 800 MB e inclui suas bibliotecas CUDA; o pacote Mac Metal tem cerca de 1,3 MB. O SHA-256 é verificado antes da extração, e o setup testa o carregamento do modelo e uma inferência offline antes de ativar o runtime. Servidores antigos são preservados. No Ubuntu, o Libra também instala PyTorch com CUDA e pode baixar vários GB adicionais. Os downloads mostram porcentagem, tamanho transferido e velocidade; arquivos verificados são reutilizados e downloads parciais podem ser retomados.
 
-Os arquivos ficam em `~/.local/share/opencode/voice-models/`. Não copie o `.venv` de outro computador. O comando prepara os dois componentes juntos: Libra para leitura em voz alta e Whisper para ditado local.
+Os arquivos ficam em `~/.local/share/opencode/voice-models/`. Não copie o `.venv` de outro computador. O comando prepara Libra para leitura em voz alta e o ditado escolhido; o Nemotron usa um `.venv` próprio em `nemotron/.venv`, sherpa-onnx 2.0.4 (CPU), sounddevice 0.5.6 e o pacote multilíngue 0.6B int8 de 160 ms (cerca de 453 MiB comprimido). O setup verifica tamanho e SHA-256 do arquivo, valida a dependência de áudio sem abrir o microfone e transcreve áudio de teste offline; ele não testa a captura ao vivo do microfone. Instalações experimentais antigas sem `nemotron/capture.json` aparecem como pendentes de instalação para preparar a dependência de captura; arquivos existentes são reutilizados, não apagados.
+
+A escolha concluída com sucesso é salva em `stt.json` dentro do diretório de modelos e fornece o padrão em uma configuração nova do plugin OpenCode. Configurações de provedor já salvas são preservadas: escolha Whisper ou Nemotron em Settings → Voice para alterar uma configuração existente. `--destination DIRETÓRIO` também isola essa escolha.
 
 ### Acesso à rede necessário
 

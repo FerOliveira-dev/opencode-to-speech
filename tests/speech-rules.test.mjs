@@ -1,18 +1,11 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
-import { build } from "esbuild"
+import { importBuild } from "./helpers/build-module.mjs"
 
-const bundled = await build({
+const { expandSymbols, expandUnits, applySpeechRules, normalizeStandaloneNumbers } = await importBuild({
   entryPoints: ["src/speech/index.ts"],
-  bundle: true,
-  platform: "node",
-  format: "esm",
-  write: false,
 })
-const { expandSymbols, expandUnits, applySpeechRules, normalizeStandaloneNumbers } = await import(
-  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString("base64")}`
-)
 
 /** One row per surviving manual rule: [name, input, expected]. */
 const KEPT = [

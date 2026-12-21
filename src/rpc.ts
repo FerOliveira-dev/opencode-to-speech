@@ -68,11 +68,46 @@ const stringArray = (items: object) => ({
   items,
 })
 
-const setupStatus = { type: "object", properties: { supported: { type: "boolean" }, libraReady: { type: "boolean" }, whisperReady: { type: "boolean" } }, required: ["supported", "libraReady", "whisperReady"], additionalProperties: false }
+const setupStatus = { type: "object", properties: { supported: { type: "boolean" }, libraReady: { type: "boolean" }, whisperReady: { type: "boolean" }, nemotronReady: { type: "boolean" } }, required: ["supported", "libraReady", "whisperReady"], additionalProperties: false }
+const modelInstallStatus = {
+  type: "object",
+  properties: {
+    setup: setupStatus,
+    nemotronSupported: { type: "boolean" },
+    job: {
+      type: "object",
+      properties: {
+        component: { type: "string" },
+        phase: { type: "string", enum: ["idle", "running", "cancelling", "completed", "failed", "cancelled"] },
+        message: { type: "string" }, details: { type: "string" },
+      },
+      required: ["component", "phase", "message", "details"], additionalProperties: false,
+    },
+  },
+  required: ["setup", "nemotronSupported", "job"], additionalProperties: false,
+}
 
 export const Voice = Rpc.define({
   id: "opencode-to-speech.rpc",
   methods: {
+    localModelInstallStatus: { input: empty, output: modelInstallStatus },
+    localModelInstall: {
+      input: {
+        type: "object", properties: { component: { type: "string", enum: ["libra", "whisper", "nemotron"] } },
+        required: ["component"], additionalProperties: false,
+      },
+      output: modelInstallStatus,
+      errors: { install_error: providerError },
+    },
+    localModelInstallCancel: { input: empty, output: modelInstallStatus },
+    captureRuntime: {
+      input: { type: "object", properties: { engine: { type: "string", enum: ["whisper", "nemotron"] } }, additionalProperties: false },
+      output: {
+        type: "object",
+        properties: { program: { type: "string" }, args: { type: "array", items: { type: "string" } }, resident: { type: "boolean" }, revision: { type: "string" } },
+        required: ["program", "args"], additionalProperties: false,
+      },
+    },
     playbackRuntime: {
       input: empty,
       output: {

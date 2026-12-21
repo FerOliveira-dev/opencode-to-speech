@@ -5,6 +5,7 @@ import json
 import os
 import ssl
 import subprocess
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -330,18 +331,127 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(run.call_count, 2, "only the NVIDIA driver checks ran")
 
     def test_cli_all_runs_combined_installer(self):
-        with patch.object(installer.sys, "argv", ["install.py", "all", "--confirm"]), patch.object(installer, "prepare_all") as prepare:
+        with tempfile.TemporaryDirectory() as directory, patch.object(installer.sys, "argv", ["install.py", "all", "--confirm", "--destination", directory]), patch.object(installer, "prepare_all") as prepare:
             installer.main()
         prepare.assert_called_once()
 
+    def test_concurrent_installers_cannot_write_the_same_models(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(installer.sys, "argv", ["install.py", "all", "--confirm", "--destination", directory]), patch.object(installer, "prepare_all") as prepare:
+            with (Path(directory) / ".install.lock").open("a") as lock:
+                installer.fcntl.flock(lock, installer.fcntl.LOCK_EX | installer.fcntl.LOCK_NB)
+                with self.assertRaisesRegex(ValueError, "outra instalação"):
+                    installer.main()
+            prepare.assert_not_called()
+
+    def nemotron_archive(self, path, extra=None):
+        with tarfile.open(path, "w:bz2") as archive:
+            for name in (*installer.NEMOTRON_FILES, "test_wavs/fr.wav", "README.md"):
+                data = ("fixture " + name).encode()
+                member = tarfile.TarInfo(f"{installer.NEMOTRON_MODEL}/{name}")
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+            if extra:
+                archive.addfile(extra)
+
+    def test_nemotron_model_extracts_and_reuses_verified_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "model.tar.bz2"
+            self.nemotron_archive(archive)
+            model = installer.install_nemotron_model(archive, root / "models")
+            self.assertFalse(installer.missing_files(model, installer.NEMOTRON_FILES))
+            self.assertTrue((model / "LICENSE-OpenMDW-1.1.txt").is_file())
+            self.assertEqual(installer.install_nemotron_model(archive, root / "models"), model)
+            (model / "tokens.txt").write_bytes(b"user change")
+            with self.assertRaisesRegex(ValueError, "preservado"):
+                installer.install_nemotron_model(archive, root / "models")
+            self.assertEqual((model / "tokens.txt").read_bytes(), b"user change")
+
+    def test_nemotron_archive_rejects_traversal_links_and_missing_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for kind in ("traversal", "symlink", "hardlink", "missing"):
+                with self.subTest(kind=kind):
+                    archive = root / f"{kind}.tar.bz2"
+                    if kind == "missing":
+                        with tarfile.open(archive, "w:bz2"):
+                            pass
+                    else:
+                        member = tarfile.TarInfo(f"{installer.NEMOTRON_MODEL}/../../escape" if kind == "traversal"
+                                                else f"{installer.NEMOTRON_MODEL}/link")
+                        if kind in ("symlink", "hardlink"):
+                            member.type = tarfile.SYMTYPE if kind == "symlink" else tarfile.LNKTYPE
+                            member.linkname = "/etc/passwd"
+                        self.nemotron_archive(archive, member)
+                    with self.assertRaises(ValueError):
+                        installer.install_nemotron_model(archive, root / kind)
+                    self.assertFalse((root / kind / installer.NEMOTRON_MODEL).exists())
+                    self.assertFalse((root / "escape").exists())
+
+    def test_nemotron_preflight_accepts_linux_without_cuda_or_swift(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(installer.platform, "system", return_value="Linux"), patch.object(installer.platform, "machine", return_value="x86_64"), patch.object(installer.ctypes.util, "find_library", return_value="libportaudio.so.2"), patch.object(installer.ctypes, "CDLL") as library, patch.object(installer, "run") as run:
+            installer.preflight(("nemotron",), Path(directory))
+            library.assert_called_once_with("libportaudio.so.2")
+            run.assert_not_called()
+
+    def test_missing_linux_portaudio_stops_before_downloading_models(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(installer.platform, "system", return_value="Linux"), patch.object(installer.platform, "machine", return_value="x86_64"), patch.object(installer.ctypes.util, "find_library", return_value=None), patch.object(installer, "verified_download") as download, patch.object(installer, "prepare_libra") as libra:
+            with self.assertRaisesRegex(ValueError, "libportaudio2"):
+                installer.prepare_all(Path(directory), "nemotron")
+            download.assert_not_called()
+            libra.assert_not_called()
+
+    def test_nemotron_on_mac_does_not_require_swift(self):
+        with patch.object(installer.platform, "system", return_value="Darwin"), patch.object(installer.platform, "machine", return_value="arm64"), patch.object(installer.shutil, "which", return_value=None), patch.object(installer, "run") as run:
+            installer.check_nemotron_platform()
+            run.assert_not_called()
+
+    def test_all_selects_only_nemotron_and_persists_after_success(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(installer, "preflight") as preflight, patch.object(installer, "prepare_libra"), patch.object(installer, "prepare_nemotron") as nemotron, patch.object(installer, "prepare_whisper") as whisper:
+            base = Path(directory)
+            installer.prepare_all(base, "nemotron")
+            preflight.assert_called_once_with(("libra", "nemotron"), base)
+            nemotron.assert_called_once_with(base)
+            whisper.assert_not_called()
+            self.assertEqual(json.loads((base / "stt.json").read_text()), {"provider": "nemotron"})
+            nemotron.side_effect = ValueError("validation failed")
+            installer.save_stt_selection(base, "whisper")
+            with self.assertRaises(ValueError):
+                installer.prepare_all(base, "nemotron")
+            self.assertEqual(json.loads((base / "stt.json").read_text()), {"provider": "whisper"})
+
+    def test_nemotron_uses_project_release_and_isolated_environment(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(installer, "check_nemotron_platform"), patch.object(installer, "verified_download") as download, patch.object(installer, "install_nemotron_model") as install, patch.object(installer, "run") as run:
+            base = Path(directory)
+            install.return_value = base / "nemotron" / installer.NEMOTRON_MODEL
+            installer.prepare_nemotron(base)
+            download.assert_called_once_with(f"{installer.MODEL_RELEASE_URL}/{installer.NEMOTRON_ARCHIVE}",
+                                             base / "nemotron" / installer.NEMOTRON_ARCHIVE,
+                                             installer.NEMOTRON_SHA256, installer.NEMOTRON_BYTES)
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertTrue(any(f"sherpa-onnx=={installer.SHERPA_ONNX_VERSION}" in command for command in commands))
+            self.assertTrue(any(f"sounddevice=={installer.SOUNDDEVICE_VERSION}" in command for command in commands))
+            self.assertTrue(all("whisper" not in " ".join(command) for command in commands))
+            self.assertEqual(commands[-1][0], str(base / "nemotron/.venv/bin/python"))
+            self.assertTrue(commands[-1][1].endswith("/nemotron-local/validate.py"))
+            self.assertEqual(json.loads((base / "nemotron/capture.json").read_text())["streaming"], True)
+
+    def test_nemotron_release_descriptor_matches_pinned_download(self):
+        path = Path(__file__).resolve().parents[1] / "tools/nemotron-local/nemotron-manifest.json"
+        manifest = json.loads(path.read_text())
+        self.assertEqual(manifest["sha256"], installer.NEMOTRON_SHA256)
+        self.assertEqual(manifest["bytes"], installer.NEMOTRON_BYTES)
+        self.assertEqual(manifest["download_url"], f"{installer.MODEL_RELEASE_URL}/{installer.NEMOTRON_ARCHIVE}")
+
     def test_subprocess_preserves_network_policy_but_not_unrelated_secrets(self):
         settings = {key: "authorized" for key in installer.NETWORK_ENVIRONMENT}
-        settings.update(PATH="/usr/bin", HOME="/fixture", SECRET_TOKEN="private", PIP_TRUSTED_HOST="unsafe", PYTHONPATH="unsafe")
+        settings.update(PATH="/usr/bin", HOME="/fixture", XDG_RUNTIME_DIR="/run/user/audio-session", SECRET_TOKEN="private", PIP_TRUSTED_HOST="unsafe", PYTHONPATH="unsafe")
         with patch.dict(os.environ, settings, clear=True), patch.object(installer.subprocess, "run") as run:
             installer.run(["fixture"])
         environment = run.call_args.kwargs["env"]
         for key in installer.NETWORK_ENVIRONMENT:
             self.assertEqual(environment[key], "authorized", key)
+        self.assertEqual(environment["XDG_RUNTIME_DIR"], "/run/user/audio-session")
         for key in ("SECRET_TOKEN", "PIP_TRUSTED_HOST", "PYTHONPATH"):
             self.assertNotIn(key, environment)
         with patch.dict(os.environ, {"SSL_CERT_FILE": "/authorized.pem"}, clear=True), patch.object(installer.subprocess, "run") as run:

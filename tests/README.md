@@ -39,8 +39,11 @@ of discovery-only/CPU diagnostics, plus runtime activation only after validation
 JavaScript bootstrap tests run the piped public entrypoint with controlled
 OpenCode/Git/runtime doubles. They verify revision metadata before handoff,
 rejection of stale/incompatible caches, preservation of old files, environment
-filtering and independent truststore provisioning in both entrypoints. They do
-not establish that a real OpenCode server installed a package. The full public
+filtering and independent truststore provisioning in both entrypoints. They also
+cover a running OpenCode service that reports a newly added plugin as not
+configured: setup proceeds only when the cache already proves the expected
+revision, and otherwise stops with restart guidance. They do not establish that a
+real OpenCode server installed a package. The full public
 entrypoint case also runs through a directory symlink, reproducing logical
 versus physical temporary paths without relying on macOS or a customized
 `TMPDIR`. Only the installer script path is compared with `realpathSync`; the
@@ -66,11 +69,35 @@ integrity. The temporary directory and logs are retained for inspection.
 set -euo pipefail
 CHECK_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/voice-setup-mac.XXXXXX")
 export VOICE_SETUP_RUNTIME_DIR="$CHECK_ROOT/languages"
-sh ./setup.sh --installed --destination "$CHECK_ROOT/models" 2>&1 | tee "$CHECK_ROOT/first.log"
-sh ./setup.sh --installed --destination "$CHECK_ROOT/models" 2>&1 | tee "$CHECK_ROOT/repeat.log"
+sh ./setup.sh --installed --stt whisper --destination "$CHECK_ROOT/models" 2>&1 | tee "$CHECK_ROOT/first.log"
+sh ./setup.sh --installed --stt whisper --destination "$CHECK_ROOT/models" 2>&1 | tee "$CHECK_ROOT/repeat.log"
 cat "$CHECK_ROOT/models/whisper-cpp/runtime.json"
 printf 'Validation files and logs: %s\n' "$CHECK_ROOT"
 ```
+
+For Nemotron on Apple Silicon or Linux x64, use `--stt nemotron` instead. The setup
+uses Python/sounddevice on both systems, without Swift or Xcode. Linux needs the
+system PortAudio library (`libportaudio2` on Ubuntu). Setup installs Libra plus
+Nemotron, not Whisper. It verifies the official int8 archive mirrored in `voice-models-v1`,
+then transcribes bundled French sample audio using the same model loader and
+stream options as dictation, without opening the microphone. The validation
+checks a nonempty transcript, not an accuracy threshold. Repeating the command
+compares existing model files with the verified archive and preserves modified
+files on failure. The selected default is isolated in `$CHECK_ROOT/models/stt.json`.
+Live microphone capture, permissions and native composer delivery still require
+manual testing in OpenCode on both platforms; a successful offline smoke test does not prove
+that integration.
+
+Continuous microphone/recognition tests use controlled audio callbacks and need
+no audio hardware or third-party capture packages:
+
+```sh
+python3 -m unittest discover -s tests -p capture_stream_test.py
+```
+
+They assert one microphone stream, one recognizer session, live text before
+capture ends, each sample consumed once, cancellation, device failures and visible
+overruns. They do not establish real microphone permissions or hardware behavior.
 
 `--installed` runs this checkout directly, so it does not change plugin
 registrations and does not claim to test public cache resolution. The public
@@ -139,7 +166,7 @@ the public cache-handoff test, not a test of integrated OpenCode voice use.
 
 Manual scripts, kept out of the plugin root. The default smoke is offline;
 real synthesis requires an installed Libra runtime. RPC probes require a running
-OpenCode service. None of these probes are part of `npm run build:dist`.
+OpenCode service. None of these probes are part of the automated test suite.
 
 Run from the plugin root:
 
@@ -188,6 +215,5 @@ text insertion, sending, retry, focus and native layout, and saves screenshots.
 The Enter command's guards are covered separately by `gui-ps-enter.test.mjs`;
 the native scene runner does not register the live application's keymap.
 
-Rebuild the installed desktop entry with `npm run build:gui`. The legacy
-`build:dist` target does not update `gui/init.js`.
+Rebuild the installed desktop entry with `npm run build:gui`.
 

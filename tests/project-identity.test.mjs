@@ -26,10 +26,8 @@ test("package metadata and worker test command describe the current engine", asy
   assert.equal(pkg.scripts["test:pocket"], undefined)
 })
 
-test("both settings interfaces describe Libra rather than a removed engine", async () => {
-  for (const path of ["src/gui/settings-page.tsx", "src/gui-ps/settings-view.ts"]) {
-    const text = await read(path)
-    assert.match(text, /Libra TTS: síntese local e offline/)
-    assert.doesNotMatch(text, /kokoro|kitsune|pocket|edge-tts/i)
-  }
+test("native settings describe Libra rather than a removed engine", async () => {
+  const text = await read("src/gui-ps/settings-view.ts")
+  assert.match(text, /Libra TTS: síntese local e offline/)
+  assert.doesNotMatch(text, /kokoro|kitsune|pocket|edge-tts/i)
 })

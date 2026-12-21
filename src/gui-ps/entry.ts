@@ -4,7 +4,7 @@
 // auto read-aloud, per-message reading, settings page and commands.
 
 import { plugin, ui, createRuntime, errorMessage } from "./core"
-import { createDictation } from "./dictation"
+import { createDictationController } from "./dictation/controller"
 import { installDictationEnter } from "./dictation-enter"
 import { createPlayer } from "./player"
 import { createReadings, matchesReadingTurn } from "./reading"
@@ -16,7 +16,7 @@ import { createSettingsPage } from "./settings-view"
 module.exports = plugin.defineWindow((ctx) => {
   const S = ctx.services
   const rt = createRuntime(ctx)
-  const dictate = createDictation(rt)
+  const dictate = createDictationController(rt)
   const player = createPlayer(rt)
   const readings = createReadings(rt, player)
   const settingsPage = createSettingsPage(ctx, rt)
@@ -27,6 +27,7 @@ module.exports = plugin.defineWindow((ctx) => {
     player.hold(held)
   }
   rt.afterSettings = (previous, next) => {
+    dictate.syncSettings()
     if (!next.enabled) {
       readings.autoCancel()
       readings.clear()

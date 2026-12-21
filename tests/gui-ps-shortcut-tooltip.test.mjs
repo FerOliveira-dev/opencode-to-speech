@@ -1,16 +1,11 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { runInNewContext } from "node:vm"
-import { build } from "esbuild"
+import { runCommonJs } from "./helpers/build-module.mjs"
 
-const bundle = await build({
-  entryPoints: ["src/gui-ps/shortcut-tooltip.ts"], bundle: true,
-  platform: "node", format: "cjs", write: false,
+const module = { exports: await runCommonJs({
+  entryPoints: ["src/gui-ps/shortcut-tooltip.ts"],
   external: ["@opencode/plugin", "@opencode/ui"],
-})
-const module = { exports: {} }
-runInNewContext(bundle.outputFiles[0].text, {
-  module, exports: module.exports,
+}, {
   require: name => name === "@opencode/ui" ? {
     iconButton: props => ({ type: "button", ...props }),
     tooltip: (props, children) => ({ ...props, children }),
@@ -18,7 +13,7 @@ runInNewContext(bundle.outputFiles[0].text, {
     text: text => ({ text }),
     keybind: props => props,
   } : {},
-})
+}) }
 const { shortcutIconButton } = module.exports
 
 for (const display of ["⌃⌥S", "Ctrl+Alt+S", "⇧⌘K", "Ctrl+K Ctrl+C"]) {

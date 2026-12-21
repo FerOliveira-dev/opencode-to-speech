@@ -3,7 +3,7 @@
 // layout, focus and invalidation; only the contribution needs refreshing when
 // dictation changes state, since composer regions cache host inputs.
 import { ui, type Runtime } from "./core"
-import type { Dictation } from "./dictation"
+import type { Dictation } from "./dictation/transports/recorded-audio"
 import type { Player } from "./player"
 import type { Readings } from "./reading"
 import { renderReadingControl } from "./reading-controls"
@@ -54,7 +54,7 @@ export function installComposerControls(rt: Runtime, dictate: Dictation, reading
         buttons.push(button("voice-transcribe", {
           icon: "check",
           label: "Só transcrever",
-          help: "Só transcrever",
+          help: "Parar o ditado e manter o texto sem enviar",
           onPress: () => {
             void dictate.finish(false)
             S.Composer.Focus()

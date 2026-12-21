@@ -1,16 +1,11 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { runInNewContext } from "node:vm"
-import { build } from "esbuild"
+import { runCommonJs } from "./helpers/build-module.mjs"
 
-const bundle = await build({
-  entryPoints: ["src/gui-ps/reading-controls.ts"], bundle: true,
-  platform: "node", format: "cjs", write: false,
+const module = { exports: await runCommonJs({
+  entryPoints: ["src/gui-ps/reading-controls.ts"],
   external: ["@opencode/plugin", "@opencode/ui"],
-})
-const module = { exports: {} }
-runInNewContext(bundle.outputFiles[0].text, {
-  module, exports: module.exports,
+}, {
   require: name => name === "@opencode/ui" ? {
     row: (props, children) => ({ ...props, children }),
     iconButton: props => props,
@@ -18,7 +13,7 @@ runInNewContext(bundle.outputFiles[0].text, {
     keybind: props => props,
     tooltip: (_props, children) => ({ ...children[0], tooltip: children[1] }),
   } : {},
-})
+}) }
 const { renderReadingControl, installReadingShortcut } = module.exports
 
 function fixture() {

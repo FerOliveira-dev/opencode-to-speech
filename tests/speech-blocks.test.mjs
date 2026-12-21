@@ -1,10 +1,9 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
-import { build } from "esbuild"
+import { importBuild } from "./helpers/build-module.mjs"
 
-const bundle = await build({ entryPoints: ["src/speech/blocks.ts"], bundle: true, platform: "node", format: "esm", write: false })
-const { speechBlocks } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`)
+const { speechBlocks } = await importBuild({ entryPoints: ["src/speech/blocks.ts"] })
 
 test("finished text is split into raw ordered blocks without losing a character", () => {
   const source = "# Título\n\nPrimeira frase completa.\n\nSegunda frase. Última frase sem ponto"

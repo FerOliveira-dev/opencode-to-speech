@@ -1,12 +1,13 @@
-import { existsSync, statSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { whisperRuntime } from "./whisper-runtime.ts"
+import { whisperRuntime } from "./stt/whisper/runtime.ts"
 
 export interface SetupStatus {
   supported: boolean
   libraReady: boolean
   whisperReady: boolean
+  nemotronReady: boolean
 }
 
 const LIBRA_FILES = [
@@ -33,6 +34,14 @@ export function setupSupported(platform: string, arch: string): boolean {
   return (platform === "darwin" && arch === "arm64") || (platform === "linux" && arch === "x64")
 }
 
+export function installedSttProvider(root = join(homedir(), ".local/share/opencode/voice-models")): "whisper" | "nemotron" {
+  try {
+    const selection = JSON.parse(readFileSync(join(root, "stt.json"), "utf8"))
+    if (selection.provider === "nemotron" && setupSupported(process.platform, process.arch)) return "nemotron"
+  } catch { /* Older installations default to Whisper. */ }
+  return "whisper"
+}
+
 export function setupStatus(root = join(homedir(), ".local/share/opencode/voice-models")): SetupStatus {
   let executable = ""
   try { executable = whisperRuntime(join(root, "whisper-cpp")).executable } catch { /* Invalid runtimes are not ready. */ }
@@ -41,5 +50,9 @@ export function setupStatus(root = join(homedir(), ".local/share/opencode/voice-
     libraReady: LIBRA_FILES.every((path) => fileAvailable(join(root, path))),
     whisperReady: fileAvailable(executable) &&
       fileAvailable(join(root, "whisper-cpp/ggml-large-v3-turbo-q5_0.bin")),
+    nemotronReady: fileAvailable(join(root, "nemotron/.venv/bin/python")) &&
+      fileAvailable(join(root, "nemotron/capture.json")) &&
+      ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"].every(name =>
+        fileAvailable(join(root, "nemotron/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11", name))),
   }
 }

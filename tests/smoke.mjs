@@ -11,7 +11,7 @@ async function load(path) {
 
 const { DEFAULT_SETTINGS, normalizeSettings, LIBRA_VOICES } = await load("src/settings.ts")
 const { lastAssistantText } = await load("src/service.ts")
-const { GROQ_MODELS } = await load("src/stt.ts")
+const { GROQ_MODELS } = await load("src/stt/remote/providers.ts")
 const { synthesize, cleanForSpeech, ttsMimeType } = await load("src/tts.ts")
 
 const settings = normalizeSettings({})

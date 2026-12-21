@@ -1,12 +1,11 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
-import { build } from "esbuild"
+import { importBuild } from "./helpers/build-module.mjs"
 
 const story = readFileSync(new URL("./fixtures/speech-validation-story.md", import.meta.url), "utf8")
 const pack = JSON.parse(readFileSync(new URL("../src/speech/lang/pt-BR.json", import.meta.url), "utf8"))
-const bundled = await build({ entryPoints: ["src/tts.ts"], bundle: true, platform: "node", format: "esm", write: false })
-const { cleanForSpeech, splitForSpeech } = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString("base64")}`)
+const { cleanForSpeech, splitForSpeech } = await importBuild({ entryPoints: ["src/tts.ts"] })
 
 function escape(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")

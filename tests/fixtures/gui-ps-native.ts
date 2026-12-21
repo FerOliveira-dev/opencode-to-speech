@@ -1,7 +1,7 @@
 // Native integration fixture: real renderer, Composer, commands and microphone.
 // Only the remote transcription and prompt endpoints are deterministic.
 import { plugin, createRuntime } from "../../src/gui-ps/core"
-import { createDictation } from "../../src/gui-ps/dictation"
+import { createDictationController as createDictation } from "../../src/gui-ps/dictation/controller"
 import { installDictationEnter } from "../../src/gui-ps/dictation-enter"
 import { installComposerControls } from "../../src/gui-ps/composer-controls"
 import { installReadingShortcut } from "../../src/gui-ps/reading-controls"

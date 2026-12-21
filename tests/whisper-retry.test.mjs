@@ -51,7 +51,7 @@ http.createServer((req, res) => {
   })
 }).listen(Number(get("--port")), get("--host"))
 `, { mode: 0o755 })
-    const module = new URL("../src/whisper.ts", import.meta.url).href
+    const module = new URL("../src/stt/whisper/transcribe.ts", import.meta.url).href
     const child = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", `
       import assert from "node:assert/strict"
       import { readFileSync } from "node:fs"

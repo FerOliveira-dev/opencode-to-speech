@@ -1,12 +1,9 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
-import { build } from "esbuild"
+import { importBuild } from "./helpers/build-module.mjs"
 
-const [tts, pronunciations, source] = await Promise.all(["src/tts.ts", "src/speech/pronunciations.ts", "src/speech/source.ts"].map(async (entry) => {
-  const bundled = await build({ entryPoints: [entry], bundle: true, platform: "node", format: "esm", write: false })
-  return import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString("base64")}`)
-}))
+const [tts, pronunciations, source] = await Promise.all(["src/tts.ts", "src/speech/pronunciations.ts", "src/speech/source.ts"].map((entry) => importBuild({ entryPoints: [entry] })))
 const { cleanForSpeech, splitForSpeech, stripMarkdown, normalizeForSpeech } = tts
 const { buildSpeechEngine, rewriteUncuratedSource } = pronunciations
 const { classifySpeechSource } = source

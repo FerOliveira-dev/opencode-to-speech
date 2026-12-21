@@ -1,12 +1,9 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
-import { build } from "esbuild"
+import { importBuild } from "./helpers/build-module.mjs"
 
-const bundled = await build({ entryPoints: ["src/tts.ts"], bundle: true, platform: "node", format: "esm", write: false })
-const { cleanForSpeech, normalizeForSpeech, stripMarkdown, splitForSpeech } = await import(
-  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString("base64")}`
-)
+const { cleanForSpeech, normalizeForSpeech, stripMarkdown, splitForSpeech } = await importBuild({ entryPoints: ["src/tts.ts"] })
 
 test("audibly approved stock reply keeps its full speech text in prose and inline code", () => {
   const input = readFileSync(new URL("./fixtures/approved-stock-reply.txt", import.meta.url), "utf8")

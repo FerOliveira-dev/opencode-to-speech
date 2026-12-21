@@ -1,7 +1,7 @@
-// Ctrl+Alt+S starts dictation in an empty composer, or finishes and sends.
-// Plain Enter and Ctrl+Enter remain entirely owned by the host.
+// Ctrl+Alt+S starts or resumes dictation in the composer, or finishes and sends.
+// Enter remains owned by the host: a plugin command does not intercept its send.
 import type { Runtime } from "./core"
-import type { Dictation } from "./dictation"
+import type { Dictation } from "./dictation/transports/recorded-audio"
 
 export function installDictationEnter(rt: Runtime, dictate: Dictation): void {
   const S = rt.S
@@ -10,7 +10,6 @@ export function installDictationEnter(rt: Runtime, dictate: Dictation): void {
     try {
       if (!S.Composer.Active() || S.Composer.Delivery() == null) return false
       if (S.Composer.Composing() || S.Composer.Picker() || S.Dialog.AnyOpen()) return false
-      if (!S.Composer.Focused()) return false
       return true
     } catch {
       return false
@@ -21,11 +20,8 @@ export function installDictationEnter(rt: Runtime, dictate: Dictation): void {
     try {
       if (dictate.state.phase === "recording") return dictate.state.target === dictate.target()
       if (dictate.state.phase !== "idle" || dictate.state.pending) return false
-      // Newer hosts can check attachments as well. Contract 1.21 exposes only
-      // text here.
-      return typeof S.Composer.IsEmpty === "function"
-        ? S.Composer.IsEmpty()
-        : !S.Composer.Text().trim()
+      // Existing text is the base draft, not a reason to disable dictation.
+      return true
     } catch {
       return false
     }
@@ -40,6 +36,7 @@ export function installDictationEnter(rt: Runtime, dictate: Dictation): void {
     enabled: () => available() && canDictate(),
     run: () => {
       if (!available() || !canDictate()) return false
+      if (!S.Composer.Focused()) S.Composer.Focus()
       if (dictate.state.phase === "recording") void dictate.finish(true)
       else void dictate.toggle(false)
     },

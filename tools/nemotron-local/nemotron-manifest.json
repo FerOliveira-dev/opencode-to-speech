@@ -1,0 +1,15 @@
+{
+  "release": "voice-models-v1",
+  "component": "nemotron",
+  "model": "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11",
+  "asset": "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11.tar.bz2",
+  "bytes": 475273363,
+  "sha256": "a81909a1780d84cff16d73c15e13e67d9d81d8839faf14870d507d8499f7a61a",
+  "download_url": "https://github.com/FerOliveira-dev/opencode-to-speech/releases/download/voice-models-v1/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11.tar.bz2",
+  "source_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11.tar.bz2",
+  "original_model": "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b",
+  "license": "OpenMDW-1.1",
+  "license_asset": "LICENSE-OpenMDW-1.1.txt",
+  "notice_asset": "NOTICE.md",
+  "runtime": "sherpa-onnx==2.0.4"
+}

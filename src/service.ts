@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 import { normalizeSettings, type VoiceSettings } from "./settings"
+import { installedSttProvider } from "./local-setup"
 
 type Ctx = Plugin.Context
 
@@ -7,7 +8,9 @@ const SETTINGS_KEY = "settings"
 
 export async function loadSettings(ctx: Ctx): Promise<VoiceSettings> {
   const raw = await ctx.storage.get(SETTINGS_KEY)
-  return normalizeSettings(raw)
+  const settings = normalizeSettings(raw)
+  if (raw == null) settings.stt.provider = installedSttProvider()
+  return settings
 }
 
 export async function saveSettings(ctx: Ctx, settings: VoiceSettings): Promise<void> {

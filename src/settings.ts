@@ -1,7 +1,7 @@
 // Shared settings shape. No imports: this module is bundled into both the
 // server part and the GUI, so it must stay free of runtime dependencies.
 
-export type SttProvider = "openrouter" | "groq" | "local" | "whisper"
+export type SttProvider = "openrouter" | "groq" | "local" | "whisper" | "nemotron"
 
 export type TtsEngine = "libra"
 export const LIBRA_STYLE_OPTIONS = [

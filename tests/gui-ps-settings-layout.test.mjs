@@ -1,23 +1,20 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
-import { runInNewContext } from "node:vm"
-import { build } from "esbuild"
+import { prepareCommonJs } from "./helpers/build-module.mjs"
 
 async function load(path) {
-  const bundle = await build({
-    entryPoints: [path], bundle: true, platform: "node", format: "cjs", write: false,
-    external: ["@opencode/plugin", "@opencode/ui"],
+  const prepared = await prepareCommonJs({
+    entryPoints: [path], external: ["@opencode/plugin", "@opencode/ui"],
   })
-  const module = { exports: {} }
   const ui = new Proxy({}, { get: (_, type) => (...args) => {
     const props = typeof args[0] === "object" ? args[0] : args[1] || {}
     return { type, props, children: args.slice(1).flat().filter(child => child && typeof child === "object") }
   } })
-  runInNewContext(bundle.outputFiles[0].text, {
-    module, exports: module.exports, task: { spawn() {} },
+  return prepared.run({
+    task: { spawn() {} },
     require: name => name === "@opencode/ui" ? ui : {},
   })
-  return module.exports
 }
 const { normalizeSettings } = await load("src/settings.ts")
 const { createSettingsPage } = await load("src/gui-ps/settings-view.ts")
@@ -27,7 +24,14 @@ function fixture(provider) {
   const rt = {
     settings: normalizeSettings({ stt: { provider } }),
     S: {}, sig: { Version: () => 1 }, refresh() {},
-    patch: patch => changes.push(patch),
+    patch: patch => {
+      changes.push(patch)
+      rt.settings = normalizeSettings({
+        ...rt.settings, ...patch,
+        stt: { ...rt.settings.stt, ...patch.stt },
+        tts: { ...rt.settings.tts, ...patch.tts },
+      })
+    },
   }
   const ctx = { CreateEditor(initial) {
     let value = initial
@@ -37,8 +41,8 @@ function fixture(provider) {
     }
   } }
   const page = createSettingsPage(ctx, rt)
-  const tree = page.render({ Memo: (_key, _version, build) => build() })
-  return { tree, changes }
+  const render = () => page.render({ Memo: (_key, _version, build) => build() })
+  return { tree: render(), changes, render }
 }
 
 function walk(node, visit) {
@@ -47,7 +51,36 @@ function walk(node, visit) {
   for (const child of node.children) walk(child, visit)
 }
 
-for (const provider of ["whisper", "openrouter", "groq", "local"]) {
+test("model installation lives inside STT and TTS, never in a separate setup section", () => {
+  const { tree } = fixture("whisper")
+  const lists = new Map()
+  walk(tree, node => { if (node.type === "settingsList") lists.set(node.props.key, node) })
+  assert.equal(lists.has("list-setup"), false)
+  const inside = (key, model) => {
+    const matches = []
+    walk(lists.get(key), node => { if (node.props.key === `model-install-${model}`) matches.push(node) })
+    return matches.length
+  }
+  assert.equal(inside("list-stt", "whisper"), 1)
+  assert.equal(inside("list-stt", "nemotron"), 0)
+  assert.equal(inside("list-tts", "libra"), 1)
+  assert.equal(inside("list-stt", "libra"), 0)
+  assert.equal(inside("list-tts", "nemotron"), 0)
+})
+
+for (const provider of ["whisper", "nemotron", "openrouter", "groq", "local"]) {
+  test(`only the selected local STT model offers installation (${provider})`, () => {
+    const { tree } = fixture(provider)
+    const models = []
+    walk(tree, node => {
+      if (node.props.key?.startsWith("model-install-")) models.push(node.props.key)
+    })
+    assert.deepEqual(models, [
+      ...(["whisper", "nemotron"].includes(provider) ? [`model-install-${provider}`] : []),
+      "model-install-libra",
+    ])
+  })
+
   test(`Voice selects align to the right without changing their native controls (${provider})`, () => {
     const { tree, changes } = fixture(provider)
     let count = 0
@@ -95,3 +128,38 @@ for (const provider of ["whisper", "openrouter", "groq", "local"]) {
     assert.ok(count >= 5)
   })
 }
+
+test("Nemotron keeps the language selector visible, disabled and locked to automatic detection", () => {
+  for (const provider of ["whisper", "nemotron", "openrouter", "groq", "local"]) {
+    const { tree } = fixture(provider)
+    let language
+    walk(tree, node => { if (node.props.key === "stt-language-select") language = node })
+    assert.ok(language, provider)
+    if (provider === "nemotron") {
+      assert.equal(language.props.disabled, true)
+      assert.equal(language.props.value, "")
+    } else {
+      assert.equal(language.props.disabled, false)
+      assert.notEqual(language.props.value, undefined)
+    }
+  }
+  const source = readFileSync("tools/nemotron-local/dictate.py", "utf8")
+  assert.match(source, /stream\.set_option\("language", "auto"\)/)
+})
+
+test("changing the provider replaces the install control instead of listing both models", () => {
+  const page = fixture("whisper")
+  let select
+  walk(page.tree, node => { if (node.props.key === "stt-provider-select") select = node.props })
+  for (const provider of ["nemotron", "groq", "whisper"]) {
+    select.onChange({ value: provider })
+    const models = []
+    walk(page.render(), node => {
+      if (node.props.key?.startsWith("model-install-")) models.push(node.props.key)
+    })
+    assert.deepEqual(models, [
+      ...(["whisper", "nemotron"].includes(provider) ? [`model-install-${provider}`] : []),
+      "model-install-libra",
+    ])
+  }
+})

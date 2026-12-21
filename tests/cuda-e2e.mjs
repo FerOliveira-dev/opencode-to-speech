@@ -9,8 +9,8 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { synthesizeLibra, stopLibra } from "../src/libra.ts"
-import { transcribeWhisper, stopWhisper } from "../src/whisper.ts"
-import { whisperRuntime } from "../src/whisper-runtime.ts"
+import { transcribeWhisper, stopWhisper } from "../src/stt/whisper/transcribe.ts"
+import { whisperRuntime } from "../src/stt/whisper/runtime.ts"
 
 const LOG = "/tmp/opencode/cuda-e2e-probe.log"
 const LIBRA_DIAGNOSTIC = join(homedir(), ".local/share/opencode/log/libra-worker.log")
