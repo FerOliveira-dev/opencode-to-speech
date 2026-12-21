@@ -86,7 +86,9 @@ module.exports = plugin.defineWindow((ctx) => {
 
   ctx.AddCommand({
     id: "dictate",
-    title: t("command.dictate"),
+    title: "Ditar mensagem",
+    group: "Voice",
+    section: "prompt",
     enabled: () => rt.settings.enabled,
     run: () => {
       void dictate.toggle(false)
@@ -95,7 +97,8 @@ module.exports = plugin.defineWindow((ctx) => {
 
   ctx.AddCommand({
     id: "dictate-and-send",
-    title: t("command.dictate-and-send"),
+    title: "Ditar e enviar mensagem",
+    group: "Voice",
     section: "prompt",
     bind: "mod+shift+u",
     editable: true,
@@ -112,14 +115,18 @@ module.exports = plugin.defineWindow((ctx) => {
 
   ctx.AddCommand({
     id: "pause-resume",
-    title: t("command.pause-resume"),
+    title: "Pausar ou retomar leitura",
+    group: "Voice",
+    section: "prompt",
     enabled: () => rt.settings.enabled,
     run: () => player.togglePause(),
   })
 
   ctx.AddCommand({
     id: "toggle-autospeak",
-    title: t("command.toggle-autospeak"),
+    title: "Ligar ou desligar leitura automática",
+    group: "Voice",
+    section: "prompt",
     bind: rt.settings.tts.autoSpeakShortcut || "ctrl+alt+w",
     editable: true,
     enabled: () => rt.settings.enabled,
@@ -212,7 +219,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  installReadingShortcut(rt, player, readings, () => { void readLast() }, t("command.read-aloud"))
+  installReadingShortcut(rt, player, readings, () => { void readLast() }, "Ouvir última resposta ou parar leitura")
 
   ctx.AddSlot({
     id: "auto-read-header",

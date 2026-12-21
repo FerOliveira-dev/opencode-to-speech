@@ -45,6 +45,9 @@ function fixture() {
 test("default Ctrl+Alt+S in an empty focused composer starts dictation once", () => {
   const { command, calls } = fixture()
   assert.equal(command.bind, "ctrl+alt+s")
+  assert.equal(command.title, "Iniciar ditado ou transcrever e enviar")
+  assert.equal(command.group, "Voice")
+  assert.equal(command.section, "prompt")
   assert.equal(command.editable, true)
   assert.equal(command.enabled(), true)
   command.run()

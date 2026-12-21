@@ -17,6 +17,8 @@ export function installReadingShortcut(rt: Runtime, player: Player, readings: Re
   rt.ctx.AddCommand({
     id: "read-aloud",
     title,
+    group: "Voice",
+    section: "prompt",
     bind: "ctrl+alt+a",
     editable: true,
     enabled: () => {

@@ -32,7 +32,8 @@ export function installDictationEnter(rt: Runtime, dictate: Dictation): void {
   }
   rt.ctx.AddCommand({
     id: "dictation-enter",
-    title: "Ctrl+Alt+S: iniciar ditado ou transcrever e enviar",
+    title: "Iniciar ditado ou transcrever e enviar",
+    group: "Voice",
     section: "prompt",
     bind: "ctrl+alt+s",
     editable: true,
