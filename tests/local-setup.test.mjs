@@ -107,8 +107,8 @@ printf 'STT=%s\\n' "$STT"
       writeFileSync(choice, input)
       const result = run(choice, 'COMPONENT=all\nNODE_PLATFORM=darwin-arm64\nSTT=""')
       assert.equal(result.status, 0, result.stderr)
-      assert.match(result.stdout, /Nemotron \(recomendado\)/)
-      assert.match(result.stdout, /Whisper \(estável\)/)
+      assert.match(result.stdout, /Nemotron \(recommended\)/)
+      assert.match(result.stdout, /Whisper \(stable\)/)
       assert.ok(result.stdout.includes(`STT=${expected}`), result.stdout)
     }
 
@@ -125,12 +125,12 @@ printf 'STT=%s\\n' "$STT"
 
     const noTerminal = run(join(root, "missing-tty"), 'COMPONENT=all\nNODE_PLATFORM=linux-x64\nSTT=""')
     assert.equal(noTerminal.status, 0, noTerminal.stderr)
-    assert.match(noTerminal.stdout, /Sem terminal interativo; usando Whisper \(estável\)/)
+    assert.match(noTerminal.stdout, /Sem terminal interativo; usando Whisper \(stable\)/)
     assert.match(noTerminal.stdout, /STT=whisper/)
 
     const unsupported = run(join(root, "missing-tty"), 'COMPONENT=all\nNODE_PLATFORM=linux-arm64\nSTT=""')
     assert.equal(unsupported.status, 0, unsupported.stderr)
-    assert.match(unsupported.stdout, /Nemotron não é suportado nesta plataforma; usando Whisper \(estável\)/)
+    assert.match(unsupported.stdout, /Nemotron não é suportado nesta plataforma; usando Whisper \(stable\)/)
     assert.match(unsupported.stdout, /STT=whisper/)
 
     const singleComponent = run(join(root, "missing-tty"), 'COMPONENT=whisper\nNODE_PLATFORM=darwin-arm64\nSTT=""')
@@ -157,8 +157,8 @@ test("root setup help documents the one-command bootstrap", () => {
   assert.match(result.stdout, /opencode plugin add/)
   assert.match(result.stdout, /setup\.sh/)
   assert.match(result.stdout, /--bootstrap-only/)
-  assert.match(result.stdout, /Nemotron \(recomendado, streaming contínuo\)/)
-  assert.match(result.stdout, /Whisper \(estável, áudio gravado\)/)
+  assert.match(result.stdout, /Nemotron \(recommended, streaming contínuo\)/)
+  assert.match(result.stdout, /Whisper \(stable, áudio gravado\)/)
 })
 
 test("setup selects branches by OpenCode version without requiring a 2.0 tag", () => {

@@ -6,7 +6,7 @@ import { ui, errorMessage, base64ToBytes, type Runtime } from "./core"
 import { createModelInstallControls } from "./model-install"
 
 const providerOptions = [
-  { value: "whisper", label: "Whisper local (gerenciado pelo plugin)" },
+  { value: "whisper", label: "Whisper local (ditado gravado)" },
   { value: "nemotron", label: "Nemotron local (ditado em streaming)" },
   { value: "openrouter", label: "OpenRouter" },
   { value: "groq", label: "Groq" },

@@ -97,8 +97,8 @@ Uso: curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-sp
      ou ./setup.sh [--stt whisper|nemotron] [--component libra|whisper|nemotron] [--bootstrap-only] [--destination DIRETÓRIO] [--opencode-version VERSÃO] [--help]
 
 Instala o plugin pelo OpenCode (`opencode plugin add`) e prepara Node.js, Python, Libra e o ditado escolhido.
-O setup pergunta qual ditado instalar: Nemotron (recomendado, streaming contínuo) ou Whisper (estável, áudio gravado).
---stt pré-define Whisper ou Nemotron sem perguntar. Sem ele, pergunta no terminal; sem terminal, usa Whisper (estável).
+O setup pergunta qual ditado instalar: Nemotron (recommended, streaming contínuo) ou Whisper (stable, áudio gravado).
+--stt pré-define Whisper ou Nemotron sem perguntar. Sem ele, pergunta no terminal; sem terminal, usa Whisper (stable).
 --component instala somente o modelo informado, sem perguntar nem instalar os demais.
 Nemotron usa captura contínua no Mac Apple Silicon e Linux x64, sem Swift.
 No Linux, requer a biblioteca PortAudio do sistema (libportaudio2 no Ubuntu).
@@ -118,13 +118,13 @@ choose_stt() {
   [ "$COMPONENT" = "all" ] && [ -z "$STT" ] || return 0
   if [ "$NODE_PLATFORM" = "linux-arm64" ]; then
     STT="whisper"
-    say "Nemotron não é suportado nesta plataforma; usando Whisper (estável)."
+    say "Nemotron não é suportado nesta plataforma; usando Whisper (stable)."
     return 0
   fi
   if ( : <"$input_tty" ) 2>/dev/null; then
     say "Escolha o ditado que será instalado:"
-    say "  1) Nemotron (recomendado) - streaming contínuo"
-    say "  2) Whisper (estável) - áudio gravado"
+    say "  1) Nemotron (recommended) - streaming contínuo"
+    say "  2) Whisper (stable) - áudio gravado"
     printf 'Opção [1]: ' >"$output_tty"
     IFS= read -r choice <"$input_tty" || fail "não foi possível ler a escolha; use --stt."
     case "$choice" in
@@ -134,7 +134,7 @@ choose_stt() {
     esac
   else
     STT="whisper"
-    say "Sem terminal interativo; usando Whisper (estável). Para pré-definir, passe --stt whisper ou --stt nemotron."
+    say "Sem terminal interativo; usando Whisper (stable). Para pré-definir, passe --stt whisper ou --stt nemotron."
   fi
 }
 
