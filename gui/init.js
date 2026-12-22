@@ -673,7 +673,10 @@ function createStreaming(rt, regular, adapter) {
   let microphoneReady = false;
   let nativeSendPending = false;
   let startedAt = 0;
+  let inboxShapeLogged = false;
+  const nativeSendSessions = /* @__PURE__ */ new Set();
   let sentConnection = null;
+  let createdConnection = null;
   let endCapture = null;
   let streaming = false;
   const engine = adapter.createSession(rt, trace);
@@ -726,6 +729,7 @@ function createStreaming(rt, regular, adapter) {
     if (result === "unavailable") return false;
     if (result !== "updated") {
       if (result === "cleared" && active) {
+        trace("composer cleared after a send; ending dictation without resend");
         nativeSendPending = true;
         stopping = true;
         submit = false;
@@ -1003,6 +1007,7 @@ function createStreaming(rt, regular, adapter) {
     active = true;
     nativeSendPending = false;
     startedAt = Date.now();
+    nativeSendSessions.clear();
     microphoneReady = false;
     stopping = false;
     submit = false;
@@ -1044,15 +1049,58 @@ function createStreaming(rt, regular, adapter) {
       void toggle(false);
     }
   });
+  function rememberCreated(event) {
+    if (disposed || !event?.data || event.type !== "session.created") return;
+    const id = String(event.data.sessionID || "");
+    if (!id || event.data.parentID) return;
+    nativeSendSessions.add(id);
+    while (nativeSendSessions.size > 32) nativeSendSessions.delete(nativeSendSessions.values().next().value);
+  }
+  try {
+    createdConnection = S.Server.OnEvent("session.created", { server: "*" }).Connect(rememberCreated);
+  } catch (error) {
+    trace(`draft tracking subscription failed ${errorMessage(error)}`);
+  }
   try {
     sentConnection = S.Server.OnEvent("session.inbox.enqueued", { server: "*" }).Connect((event) => {
-      if (disposed || !active || submit || delivering || !event?.data || event.type !== "session.inbox.enqueued") return;
+      if (disposed || !active || submit || delivering || !event?.data) return;
+      const reject = (reason) => trace(`inbox entry ignored ${reason}`);
+      if (!inboxShapeLogged) {
+        inboxShapeLogged = true;
+        trace(`inbox signal type=${String(event.type)} created=${String(event.created)} typeof=${typeof event.created} serverId=${String(event.serverId ?? "")} keys=[${Object.keys(event).join(",")}] dataKeys=[${Object.keys(event.data || {}).join(",")}] startedAt=${startedAt}`);
+      }
+      if (event.type !== "session.inbox.enqueued") return reject("unrelated event type");
       const data = event.data;
-      if (data.item?.type !== "user" || event.created < startedAt) return;
-      const owner = `session:${event.serverId || "local"}:${data.sessionID}`;
-      if (owner !== destination) return;
+      const item = data.item;
+      if (item?.type !== "user") return reject("not a user message");
+      const raw = Number(event.created);
+      let stampMs = 0;
+      if (Number.isFinite(raw) && raw > 0) {
+        const nowMs = Date.now();
+        if (Math.abs(raw - nowMs) <= 864e5) stampMs = raw;
+        else if (Math.abs(raw * 1e3 - nowMs) <= 864e5) stampMs = Math.round(raw * 1e3);
+      }
+      if (stampMs > 0 && stampMs < startedAt) return reject(`older than this recording (${stampMs} before ${startedAt})`);
+      const server = event.serverId || "local";
+      const owner = `session:${server}:${data.sessionID}`;
+      let owned = owner === destination;
+      if (!owned && destination.startsWith("draft:")) {
+        let draftServer = "";
+        try {
+          const tab = S.Tabs.List().find((entry) => entry.active && entry.kind === "draft");
+          draftServer = String(tab?.server || "");
+        } catch {
+        }
+        if (!draftServer) draftServer = destination.split(":")[1] || "local";
+        owned = server === draftServer && nativeSendSessions.has(String(data.sessionID || ""));
+      }
+      if (!owned) return reject(`not this conversation (${owner} vs ${destination})`);
       const normalize = (value) => String(value || "").trim().replace(/\s+/g, " ");
-      if (!chat.rendered.trim() || normalize(data.item.payload?.text) !== normalize(chat.rendered)) return;
+      const sentText = normalize(item.payload?.text);
+      const renderedText = normalize(chat.rendered);
+      if (!renderedText || sentText !== renderedText && !sentText.startsWith(renderedText) && !renderedText.startsWith(sentText)) {
+        return reject("text does not match the draft");
+      }
       trace("native message accepted; ending dictation without resend");
       nativeSendPending = true;
       submit = false;
@@ -1061,7 +1109,8 @@ function createStreaming(rt, regular, adapter) {
         discard();
       }
     });
-  } catch {
+  } catch (error) {
+    trace(`inbox subscription failed ${errorMessage(error)}; never inferring success from an empty draft`);
   }
   if (rt.settings.enabled && rt.settings.stt.provider === adapter.provider) void engine.prepare().catch(() => {
   });
@@ -1087,6 +1136,7 @@ function createStreaming(rt, regular, adapter) {
       if (process !== engine.resident) process?.Kill();
       engine.dispose();
       sentConnection?.Disconnect();
+      createdConnection?.Disconnect();
       rt.hold(false);
     }
   };

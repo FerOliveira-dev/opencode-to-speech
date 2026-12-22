@@ -22,7 +22,10 @@ export function createStreaming(rt: Runtime, regular: any, adapter: any) {
   let microphoneReady = false
   let nativeSendPending = false
   let startedAt = 0
+  let inboxShapeLogged = false
+  const nativeSendSessions = new Set<string>()
   let sentConnection: any = null
+  let createdConnection: any = null
   let endCapture: ((exit: any) => void) | null = null
   let streaming = false
   const engine = adapter.createSession(rt, trace)
@@ -71,6 +74,7 @@ export function createStreaming(rt: Runtime, regular: any, adapter: any) {
       if (result === "cleared" && active) {
         // The native composer can clear before its server acknowledgement.
         // Stop capture without writing back or claiming an edit/send yet.
+        trace("composer cleared after a send; ending dictation without resend")
         nativeSendPending = true
         stopping = true
         submit = false
@@ -301,6 +305,8 @@ export function createStreaming(rt: Runtime, regular: any, adapter: any) {
     active = true
     nativeSendPending = false
     startedAt = Date.now()
+    // Only sessions created from now on can be this recording's own send.
+    nativeSendSessions.clear()
     microphoneReady = false
     stopping = false
     submit = false
@@ -338,22 +344,75 @@ export function createStreaming(rt: Runtime, regular: any, adapter: any) {
     group: "Voice", section: "prompt",
     enabled: () => rt.settings.enabled && !regular.active(), run: () => { void toggle(false) },
   })
+  // Native Enter submits through the host, so recognize its inbox entry to end
+  // capture without resending. A draft tab becomes a real session on send: its
+  // frozen `draft:` target can never match the event's `session:` owner, so
+  // sessions created while dictating are tracked and matched instead.
+  function rememberCreated(event: any) {
+    if (disposed || !event?.data || event.type !== "session.created") return
+    const id = String(event.data.sessionID || "")
+    // Subagent sessions are never a composer send; keep the set small.
+    if (!id || event.data.parentID) return
+    nativeSendSessions.add(id)
+    while (nativeSendSessions.size > 32) nativeSendSessions.delete(nativeSendSessions.values().next().value)
+  }
+  try {
+    createdConnection = S.Server.OnEvent("session.created", { server: "*" }).Connect(rememberCreated)
+  } catch (error) { trace(`draft tracking subscription failed ${errorMessage(error)}`) }
   try {
     sentConnection = S.Server.OnEvent("session.inbox.enqueued", { server: "*" }).Connect((event) => {
-      if (disposed || !active || submit || delivering || !event?.data || event.type !== "session.inbox.enqueued") return
+      if (disposed || !active || submit || delivering || !event?.data) return
+      const reject = (reason: string) => trace(`inbox entry ignored ${reason}`)
+      // The desktop bridge does not always forward a wall-clock stamp with
+      // this event; record its envelope once so rejections stay diagnosable.
+      if (!inboxShapeLogged) {
+        inboxShapeLogged = true
+        trace(`inbox signal type=${String(event.type)} created=${String(event.created)} typeof=${typeof event.created} serverId=${String(event.serverId ?? "")} keys=[${Object.keys(event).join(",")}] dataKeys=[${Object.keys(event.data || {}).join(",")}] startedAt=${startedAt}`)
+      }
+      if (event.type !== "session.inbox.enqueued") return reject("unrelated event type")
       const data = event.data
-      if (data.item?.type !== "user" || event.created < startedAt) return
-      const owner = `session:${event.serverId || "local"}:${data.sessionID}`
-      if (owner !== destination) return
+      const item = data.item
+      if (item?.type !== "user") return reject("not a user message")
+      // Age gate only for stamps that look like wall-clock time, in ms or s.
+      // When the bridge omits the stamp, ownership and text matching decide.
+      const raw = Number(event.created)
+      let stampMs = 0
+      if (Number.isFinite(raw) && raw > 0) {
+        const nowMs = Date.now()
+        if (Math.abs(raw - nowMs) <= 864e5) stampMs = raw
+        else if (Math.abs(raw * 1000 - nowMs) <= 864e5) stampMs = Math.round(raw * 1000)
+      }
+      if (stampMs > 0 && stampMs < startedAt) return reject(`older than this recording (${stampMs} before ${startedAt})`)
+      const server = event.serverId || "local"
+      const owner = `session:${server}:${data.sessionID}`
+      let owned = owner === destination
+      if (!owned && destination.startsWith("draft:")) {
+        // The host creates the session when Enter sends a draft; matching it by
+        // creation (same server) identifies our own submission.
+        let draftServer = ""
+        try {
+          const tab = S.Tabs.List().find((entry: any) => entry.active && entry.kind === "draft")
+          draftServer = String(tab?.server || "")
+        } catch { /* optional host signal */ }
+        if (!draftServer) draftServer = destination.split(":")[1] || "local"
+        owned = server === draftServer && nativeSendSessions.has(String(data.sessionID || ""))
+      }
+      if (!owned) return reject(`not this conversation (${owner} vs ${destination})`)
       const normalize = (value) => String(value || "").trim().replace(/\s+/g, " ")
-      if (!chat.rendered.trim() || normalize(data.item.payload?.text) !== normalize(chat.rendered)) return
+      const sentText = normalize(item.payload?.text)
+      const renderedText = normalize(chat.rendered)
+      // Capture keeps streaming while the entry travels: accept a hypothesis
+      // that only partially overlaps what the composer submitted.
+      if (!renderedText || (sentText !== renderedText && !sentText.startsWith(renderedText) && !renderedText.startsWith(sentText))) {
+        return reject("text does not match the draft")
+      }
       trace("native message accepted; ending dictation without resend")
       nativeSendPending = true
       submit = false
       if (engine.resident) releaseCapture()
       else { discard() }
     })
-  } catch { /* Host signal unavailable; never infer success from an empty draft. */ }
+  } catch (error) { trace(`inbox subscription failed ${errorMessage(error)}; never inferring success from an empty draft`) }
   if (rt.settings.enabled && rt.settings.stt.provider === adapter.provider) void engine.prepare().catch(() => {})
   return {
     active: () => active || !!text,
@@ -366,7 +425,7 @@ export function createStreaming(rt: Runtime, regular: any, adapter: any) {
       endCapture?.({ code: 0 }); endCapture = null
       if (process !== engine.resident) process?.Kill()
       engine.dispose()
-      sentConnection?.Disconnect(); rt.hold(false)
+      sentConnection?.Disconnect(); createdConnection?.Disconnect(); rt.hold(false)
     },
   }
 }

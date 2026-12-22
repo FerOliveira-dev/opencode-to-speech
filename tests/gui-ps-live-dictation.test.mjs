@@ -9,7 +9,7 @@ function fixture(resident = false, provider = "nemotron") {
   const calls = []
   let output, resolveExit
   const listeners = new Set()
-  let sent
+  const handlers = new Map()
   const state = { id: "original", draft: "Rascunho", delay: null, fail: false, revision: undefined }
   const process = {
     Output: { Connect: (fn) => {
@@ -26,11 +26,11 @@ function fixture(resident = false, provider = "nemotron") {
     sendTranscript: async (text, target) => calls.push(["send", text, target]) }
   const rt = { settings: { enabled: true, stt: { provider } },
     ctx: { AddCommand() {}, AddComposerPill: () => ({ Refresh() {}, Withdraw() {} }) },
-    S: { Sessions: { Routed: () => ({ id: state.id }) }, Tabs: { List: () => [] },
+    S: { Sessions: { Routed: () => ({ id: state.id }) }, Tabs: { List: () => state.tabs ?? [] },
       System: { RandomId: () => "test" },
       Server: { EncodeUri: (id) => id,
         RequestAsync: async (_method, _url, payload) => { calls.push(["send", payload.text, `session:local:${state.id}`]); return { ok: true } },
-        OnEvent: () => ({ Connect: (fn) => { sent = fn; return { Disconnect() {} } } }) },
+        OnEvent: (name) => ({ Connect: (fn) => { handlers.set(name, fn); return { Disconnect() {} } } }) },
       Composer: { Active: () => true, Text: () => state.draft, SetText: (text) => { state.draft = text } },
       Process: { Spawn: (spec) => { calls.push(["spawn"]); calls.push(["initial-stdin", spec.stdin, spec.keepStdin]); return process } } },
     rpc: async (method, input) => {
@@ -44,7 +44,7 @@ function fixture(resident = false, provider = "nemotron") {
   const live = module.exports.createDictationController(rt, regular)
   const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve() }
   const audio = (text, final = false) => output("stdout", JSON.stringify({ event: "audio", audioBase64: text, final }))
-  return { state, calls, live, rt, flush, audio, sent: (event) => sent(event), advance: (ms) => { now += ms }, event: (event) => output("stdout", JSON.stringify(event)), exit: () => resolveExit({ code: 0 }) }
+  return { state, calls, live, rt, flush, audio, created: (event) => handlers.get("session.created")?.(event), sent: (event) => handlers.get("session.inbox.enqueued")?.(event), advance: (ms) => { now += ms }, event: (event) => output("stdout", JSON.stringify(event)), exit: () => resolveExit({ code: 0 }) }
 }
 test("STT parameter changes reload Nemotron after exit without erasing draft", async () => {
   const f = fixture(true)
@@ -387,6 +387,70 @@ test("accepted native user message stops dictation without resend or overwriting
   assert.equal(f.state.draft, "próximo rascunho")
   assert.equal(f.calls.some(([kind]) => kind === "send" || kind === "error"), false)
   assert.equal(f.calls.filter(([kind]) => kind === "hold").at(-1)[1], false)
+  f.live.dispose()
+})
+test("native Enter from a draft conversation ends dictation without resend", async () => {
+  const f = fixture(true)
+  await f.flush(); f.event({ event: "ready" }); await f.flush()
+  // A new chat is a draft tab until the host creates the session on send.
+  f.state.id = null
+  f.state.tabs = [{ active: true, kind: "draft", server: "local", directory: "/projeto" }]
+  await f.live.toggle(); await f.flush()
+  assert.equal(f.live.state.target, "draft:local:/projeto")
+  f.event({ event: "started" })
+  f.event({ event: "transcript", confirmed: "", partial: "primeira mensagem", final: false })
+  // Enter makes the host create the session and enqueue the submitted draft.
+  f.created({ type: "session.created", serverId: "local", data: { sessionID: "nova-sessao" } })
+  f.sent({ type: "session.inbox.enqueued", serverId: "local", created: 1,
+    data: { sessionID: "nova-sessao", item: { type: "user", payload: { text: "Rascunho primeira mensagem" } } } })
+  await f.flush()
+  assert.equal(f.live.state.phase, "idle")
+  assert.equal(f.state.draft, "Rascunho primeira mensagem")
+  assert.equal(f.calls.some(([kind]) => kind === "send" || kind === "error"), false)
+  assert.equal(f.calls.filter(([kind]) => kind === "hold").at(-1)[1], false)
+  f.live.dispose()
+})
+test("an inbox event without a wall-clock stamp still ends dictation", async () => {
+  const f = fixture(true)
+  await f.flush(); f.event({ event: "ready" }); await f.flush()
+  await f.live.toggle(); await f.flush(); f.event({ event: "started" })
+  f.event({ event: "transcript", confirmed: "", partial: "mensagem sem carimbo", final: false })
+  // The desktop bridge may deliver the entry with no created timestamp.
+  f.sent({ type: "session.inbox.enqueued", serverId: "local",
+    data: { sessionID: "original", item: { type: "user", payload: { text: "Rascunho mensagem sem carimbo" } } } })
+  await f.flush()
+  assert.equal(f.live.state.phase, "idle")
+  assert.equal(f.calls.some(([kind]) => kind === "send" || kind === "error"), false)
+  f.live.dispose()
+})
+test("a hypothesis that drifted after Enter still matches the submitted draft", async () => {
+  const f = fixture(true)
+  await f.flush(); f.event({ event: "ready" }); await f.flush()
+  await f.live.toggle(); await f.flush(); f.event({ event: "started" })
+  f.event({ event: "transcript", confirmed: "", partial: "texto enviado", final: false })
+  // Capture keeps streaming while the entry travels to the plugin.
+  f.event({ event: "transcript", confirmed: "", partial: "texto enviado corrigido", final: false })
+  f.sent({ type: "session.inbox.enqueued", serverId: "local", created: 1,
+    data: { sessionID: "original", item: { type: "user", payload: { text: "Rascunho texto enviado" } } } })
+  await f.flush()
+  assert.equal(f.live.state.phase, "idle")
+  assert.equal(f.calls.some(([kind]) => kind === "send" || kind === "error"), false)
+  f.live.dispose()
+})
+test("unrelated messages and stale timestamps do not end an active recording", async () => {
+  const f = fixture(true)
+  await f.flush(); f.event({ event: "ready" }); await f.flush()
+  f.advance(1000)
+  await f.live.toggle(); await f.flush(); f.event({ event: "started" })
+  f.event({ event: "transcript", confirmed: "", partial: "texto do ditado", final: false })
+  f.sent({ type: "session.inbox.enqueued", serverId: "local", created: 500,
+    data: { sessionID: "original", item: { type: "user", payload: { text: "Rascunho texto do ditado" } } } })
+  assert.equal(f.live.state.phase, "recording")
+  f.sent({ type: "session.inbox.enqueued", serverId: "local", created: 2000,
+    data: { sessionID: "original", item: { type: "user", payload: { text: "outra mensagem enviada" } } } })
+  await f.flush()
+  assert.equal(f.live.state.phase, "recording")
+  assert.equal(f.calls.some(([kind]) => kind === "send" || kind === "error"), false)
   f.live.dispose()
 })
 test("streaming finish sends current draft without final events or saved result", async () => {
