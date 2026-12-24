@@ -129,6 +129,53 @@ test("settings RPC masks keys, preserves masked values, clears keys and stops en
   assert.equal(state.hookDisposed, undefined || state.hookDisposed)
 })
 
+test("listGpus exposes detected devices and settings advertise separate GPU selections", async () => {
+  const gpus = [
+    { index: 0, name: "NVIDIA GeForce RTX 4090", memoryMb: 24576 },
+    { index: 1, name: "NVIDIA GeForce RTX 3090", memoryMb: 24576 },
+  ]
+  const { state, handlers } = await fixture({ detectGpus: async () => gpus })
+  assert.ok(state.contract.methods.listGpus.output.properties.gpus)
+  assert.deepEqual(await handlers.listGpus({}), { gpus })
+  assert.ok(state.contract.methods.getSettings.output.properties.stt.properties.whisperGpu)
+  assert.ok(state.contract.methods.getSettings.output.properties.tts.properties.libraGpu)
+})
+
+test("changing the Whisper GPU stops its worker and warms the new GPU selections", async () => {
+  const stops = []
+  const warmedStt = []
+  const warmedLibra = []
+  const { state, handlers } = await fixture({
+    stopRecordedStt: () => { stops.push("stop"); return Promise.resolve() },
+    warmSelectedStt: (settings) => { warmedStt.push(settings.whisperGpu); return Promise.resolve() },
+    warmLibra: (_owner, options) => { warmedLibra.push(options?.gpu); return Promise.resolve() },
+  })
+  state.settings.stt.provider = "whisper"
+  state.settings.stt.whisperGpu = 0
+  state.settings.tts.libraGpu = 0
+  stops.length = 0
+  warmedStt.length = 0
+  warmedLibra.length = 0
+
+  await handlers.setSettings({
+    ...state.settings,
+    stt: { ...state.settings.stt, whisperGpu: 0 },
+    tts: { ...state.settings.tts, libraGpu: 0 },
+  }, call())
+  assert.deepEqual(stops, [])
+  assert.equal(warmedStt.at(-1), 0)
+  assert.equal(warmedLibra.at(-1), 0)
+
+  await handlers.setSettings({
+    ...state.settings,
+    stt: { ...state.settings.stt, whisperGpu: 1 },
+    tts: { ...state.settings.tts, libraGpu: 2 },
+  }, call())
+  assert.deepEqual(stops, ["stop"])
+  assert.equal(warmedStt.at(-1), 1)
+  assert.equal(warmedLibra.at(-1), 2)
+})
+
 test("environment fallback supplies masked API keys and option values", async () => {
   const previous = { ...process.env }
   process.env.OPENROUTER_API_KEY = "env-open-9876"

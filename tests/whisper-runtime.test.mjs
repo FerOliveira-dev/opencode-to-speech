@@ -36,6 +36,57 @@ test("setup status recognizes the activated prebuilt runtime", () => {
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
+test("Whisper applies the selected CUDA GPU and restarts its worker when the selection changes", () => {
+  const home = mkdtempSync(join(tmpdir(), "whisper-gpu-"))
+  try {
+    const root = join(home, ".local/share/opencode/voice-models/whisper-cpp")
+    const executable = join(root, manifest.executable)
+    const bin = join(home, "bin")
+    mkdirSync(join(executable, ".."), { recursive: true })
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(join(bin, "nvidia-smi"), "#!/bin/sh\nprintf '0, GPU-00000000-0000-0000-0000-000000000000, GPU Zero, 24576\\n1, GPU-11111111-1111-1111-1111-111111111111, GPU One, 24576\\n'\n", { mode: 0o755 })
+    writeFileSync(join(root, "runtime.json"), JSON.stringify(manifest))
+    writeFileSync(executable, `#!${process.execPath}
+const http = require('node:http')
+const fs = require('node:fs')
+const args = process.argv.slice(2)
+const get = (name) => args[args.indexOf(name) + 1]
+fs.writeFileSync(process.env.HOME + '/worker.json', JSON.stringify({pid:process.pid,env:process.env}))
+http.createServer((req,res) => {
+  if (!req.url.startsWith(get('--request-path') + '/')) { res.writeHead(404); res.end(); return }
+  if (req.url.endsWith('/health')) { res.end('{}'); return }
+  req.resume()
+  req.on('end', () => res.end(JSON.stringify({text:'GPU pronta.'})))
+}).listen(Number(get('--port')), get('--host'))
+`, { mode: 0o755 })
+    const module = new URL("../src/stt/whisper/transcribe.ts", import.meta.url).href
+    const child = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", `
+      import assert from 'node:assert/strict';
+      import {readFileSync} from 'node:fs';
+      import {transcribeWhisper,stopWhisper} from ${JSON.stringify(module)};
+      try {
+        const settings = { language:'pt', prompt:'', temperature:0, whisperGpu:1 };
+        assert.equal(await transcribeWhisper(Buffer.from('audio fixture'), settings), 'GPU pronta.');
+        const first = JSON.parse(readFileSync(process.env.HOME + '/worker.json'));
+        assert.equal(first.env.CUDA_VISIBLE_DEVICES, 'GPU-11111111-1111-1111-1111-111111111111');
+        assert.equal(first.env.CUDA_DEVICE_ORDER, undefined);
+        assert.equal(first.env.VOICE_TEST_SECRET, undefined);
+        assert.equal(await transcribeWhisper(Buffer.from('audio fixture'), { ...settings, whisperGpu:0 }), 'GPU pronta.');
+        const second = JSON.parse(readFileSync(process.env.HOME + '/worker.json'));
+        assert.equal(second.env.CUDA_VISIBLE_DEVICES, 'GPU-00000000-0000-0000-0000-000000000000');
+        assert.equal(second.env.CUDA_DEVICE_ORDER, undefined);
+        assert.notEqual(second.pid, first.pid);
+        await stopWhisper();
+        assert.throws(() => process.kill(second.pid, 0), {code:'ESRCH'});
+      } finally { await stopWhisper() }
+    `], {
+      encoding: "utf8", timeout: 15_000,
+      env: { ...process.env, HOME: home, VOICE_TEST_SECRET: "must not leak", PATH: `${bin}:${process.env.PATH ?? ""}` },
+    })
+    assert.equal(child.status, 0, child.stderr)
+  } finally { rmSync(home, { recursive: true, force: true }) }
+})
+
 test("Whisper TCP worker uses loopback, random routes, a clean environment and is reaped on stop", () => {
   const home = mkdtempSync(join(tmpdir(), "whisper-worker-"))
   try {

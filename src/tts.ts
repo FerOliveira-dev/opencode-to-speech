@@ -241,7 +241,7 @@ export function splitForSpeech(text: string, maxChars = 320, language = "pt-BR")
 }
 
 export async function synthesize(text: string, tts: TtsSettings, signal?: AbortSignal): Promise<Buffer> {
-  return synthesizeLibra([cleanForSpeech(text, tts.libraLanguage ?? "")], signal, { engine: "libra", voice: tts.voice, style: tts.libraStyle, lang: tts.libraLanguage, pace: tts.libraPace, seed: tts.libraSeed, temperature: tts.libraTemperature, gap: tts.libraGap })
+  return synthesizeLibra([cleanForSpeech(text, tts.libraLanguage ?? "")], signal, { engine: "libra", voice: tts.voice, style: tts.libraStyle, lang: tts.libraLanguage, pace: tts.libraPace, seed: tts.libraSeed, temperature: tts.libraTemperature, gap: tts.libraGap, gpu: tts.libraGpu ?? undefined })
 }
 
 export async function streamSpeech(text: string, tts: TtsSettings, write: (chunk: Buffer) => void, signal?: AbortSignal): Promise<void> {
@@ -252,7 +252,7 @@ export async function streamSpeech(text: string, tts: TtsSettings, write: (chunk
 export async function streamPreparedSpeech(text: string, tts: TtsSettings, write: (chunk: Buffer) => void, signal?: AbortSignal, format?: "wav"): Promise<void> {
   let started = false
   await synthesizeLibra([text], signal, {
-    engine: "libra", voice: tts.voice, style: tts.libraStyle, lang: tts.libraLanguage, pace: tts.libraPace, seed: tts.libraSeed, temperature: tts.libraTemperature, gap: tts.libraGap,
+    engine: "libra", voice: tts.voice, style: tts.libraStyle, lang: tts.libraLanguage, pace: tts.libraPace, seed: tts.libraSeed, temperature: tts.libraTemperature, gap: tts.libraGap, gpu: tts.libraGpu ?? undefined,
     onAudio: (pcm) => {
       if (format === "wav") {
         if (!started) {

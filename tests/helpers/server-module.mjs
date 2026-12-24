@@ -6,7 +6,7 @@ import { importBuild } from "./build-module.mjs"
 export function serverStubs() {
   const relative = new Set([
     "./service", "./stt/remote/providers", "./tts", "./libra", "./stt/registry",
-    "./local-setup", "./capture-runtime", "./local-model-install",
+    "./local-setup", "./capture-runtime", "./local-model-install", "./gpus",
   ])
   const bare = new Set(["@opencode/plugin", "@opencode/plugin/rpc"])
   return {
@@ -76,6 +76,13 @@ function stub(path) {
       return `export const setupStatus = () => ${api}.setupStatus ? ${api}.setupStatus() : { supported: true, libraReady: true, whisperReady: true, nemotronReady: false }`
     case "./capture-runtime":
       return `export const captureRuntime = (...args) => ${api}.captureRuntime ? ${api}.captureRuntime(...args) : Promise.resolve({ program: "capture", args: [] })`
+    case "./gpus":
+      return `
+        export const detectGpus = () => ${api}.detectGpus ? ${api}.detectGpus() : Promise.resolve([])
+        export const resolveGpu = (gpu) => ${api}.resolveGpu ? ${api}.resolveGpu(gpu) : Promise.resolve(undefined)
+        export const resolveGpuIndex = (gpu) => ${api}.resolveGpuIndex ? ${api}.resolveGpuIndex(gpu) : Promise.resolve(undefined)
+        export const cudaDeviceEnv = (device) => ({ CUDA_VISIBLE_DEVICES: device.uuid || String(device.index) })
+      `
     case "./local-model-install":
       return `
         export const createLocalModelInstaller = (...args) => {
@@ -94,8 +101,8 @@ export function serverState(overrides = {}) {
   const state = {
     settings: {
       enabled: true,
-      stt: { provider: "openrouter", openrouterModel: "open-model", groqModel: "groq-model", localModel: "local-model", localBaseUrl: "http://localhost:8000", language: "", prompt: "", temperature: 0 },
-      tts: { engine: "libra", voice: "nina", rate: 1, volume: 100, autoSpeak: false, autoSpeakShortcut: "ctrl+alt+w", libraStyle: "", libraLanguage: "pt", libraPace: "", libraSeed: 1, libraTemperature: 0.5, libraGap: 0.3, libraSampleText: "teste" },
+      stt: { provider: "openrouter", openrouterModel: "open-model", groqModel: "groq-model", localModel: "local-model", localBaseUrl: "http://localhost:8000", language: "", prompt: "", temperature: 0, whisperGpu: null },
+      tts: { engine: "libra", voice: "nina", rate: 1, volume: 100, autoSpeak: false, autoSpeakShortcut: "ctrl+alt+w", libraStyle: "", libraLanguage: "pt", libraPace: "", libraSeed: 1, libraTemperature: 0.5, libraGap: 0.3, libraSampleText: "teste", libraGpu: null },
     },
     saved: [],
     ...overrides,

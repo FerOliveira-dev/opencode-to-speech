@@ -15,6 +15,7 @@ import { stopRecordedStt, transcribeRecordedAudio, warmSelectedStt } from "./stt
 import { setupStatus } from "./local-setup"
 import { captureRuntime } from "./capture-runtime"
 import { createLocalModelInstaller } from "./local-model-install"
+import { detectGpus } from "./gpus"
 
 // Server part: storage-backed settings, the RPC implementations, and the
 // session lookup used by the GUI to read a reply aloud. All audio work
@@ -71,7 +72,7 @@ export default Plugin.define({
     })
     function warmLocalModels(settings: VoiceSettings): void {
       if (!settings.enabled) return
-      if (settings.tts.engine === "libra") void warmLibra(libraOwner).catch((error) => console.warn("[opencode-to-speech] Libra:", error.message))
+      if (settings.tts.engine === "libra") void warmLibra(libraOwner, { gpu: settings.tts.libraGpu ?? undefined }).catch((error) => console.warn("[opencode-to-speech] Libra:", error.message))
       void warmSelectedStt(settings.stt).catch((error) => console.warn("[opencode-to-speech] STT:", error.message))
     }
     const option = (name: string): string => {
@@ -238,7 +239,9 @@ export default Plugin.define({
           stt: { ...incoming.stt, openrouterApiKey, groqApiKey },
         }
         await saveSettings(ctx, next)
-        if (current.stt.provider === "whisper" && next.stt.provider !== "whisper") await stopRecordedStt()
+        const currentWhisperGpu = current.stt.whisperGpu ?? null
+        const nextWhisperGpu = next.stt.whisperGpu ?? null
+        if (current.stt.provider === "whisper" && (next.stt.provider !== "whisper" || currentWhisperGpu !== nextWhisperGpu)) await stopRecordedStt()
         if (!next.enabled) {
           for (const entry of streams.values()) {
             clearTimeout(entry.timer)
@@ -259,6 +262,10 @@ export default Plugin.define({
         const settings = await loadSettings(ctx)
         if (settings.tts.engine === "libra") return { voices: LIBRA_VOICES.map((voice) => ({ shortName: voice, name: `${voice} · Libra TTS local`, gender: ["nina", "sofia", "aliya", "maya"].includes(voice) ? "Female" : "Male", locale: settings.tts.libraLanguage })) }
       },
+
+      listGpus: async () => ({
+        gpus: (await detectGpus()).map(({ index, name, memoryMb }) => ({ index, name, ...(memoryMb === undefined ? {} : { memoryMb }) })),
+      }),
 
       listModels: async (input) => {
         const provider = (input as { provider?: string }).provider ?? "openrouter"

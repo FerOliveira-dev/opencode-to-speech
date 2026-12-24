@@ -15,6 +15,8 @@ args = parser.parse_args()
 (args.model / "worker.pid").write_text(str(os.getpid()))
 starts = args.model / "worker.starts"
 starts.write_text(str(int(starts.read_text()) + 1 if starts.exists() else 1))
+(args.model / "cuda.txt").write_text(os.environ.get("CUDA_VISIBLE_DEVICES", ""))
+(args.model / "cuda-order.txt").write_text(os.environ.get("CUDA_DEVICE_ORDER", ""))
 assert os.environ["HF_HUB_OFFLINE"] == "1"
 assert os.environ["TRANSFORMERS_OFFLINE"] == "1"
 assert "OPENAI_API_KEY" not in os.environ

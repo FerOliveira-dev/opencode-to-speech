@@ -12,7 +12,7 @@ export async function captureRuntime(engine = "whisper") {
 }
 
 export function warmSelectedStt(settings: SttSettings) {
-  return settings.provider === "whisper" ? warmWhisper() : Promise.resolve()
+  return settings.provider === "whisper" ? warmWhisper(settings.whisperGpu) : Promise.resolve()
 }
 
 export function stopRecordedStt() { return stopWhisper() }

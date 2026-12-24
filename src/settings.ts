@@ -64,6 +64,8 @@ export interface SttSettings {
   language: string
   prompt: string
   temperature: number
+  /** CUDA device index for the local Whisper worker; null uses the default GPU. */
+  whisperGpu: number | null
 }
 
 export interface TtsSettings {
@@ -80,6 +82,8 @@ export interface TtsSettings {
   libraTemperature: number
   libraGap: number
   libraSampleText: string
+  /** CUDA device index for the local Libra worker; null uses the default GPU. */
+  libraGpu: number | null
 }
 
 export interface VoiceSettings {
@@ -104,6 +108,7 @@ export const DEFAULT_SETTINGS: VoiceSettings = {
     language: "pt",
     prompt: "",
     temperature: 0,
+    whisperGpu: null,
   },
   tts: {
     engine: "libra",
@@ -119,6 +124,7 @@ export const DEFAULT_SETTINGS: VoiceSettings = {
     libraTemperature: 0.5,
     libraGap: 0.3,
     libraSampleText: "Olá! A leitura em voz alta está funcionando.",
+    libraGpu: null,
   },
 }
 
@@ -146,6 +152,7 @@ export function normalizeSettings(value: unknown): VoiceSettings {
   const tts = (raw.tts ?? {}) as Partial<TtsSettings>
   const pick = <T>(field: keyof SttSettings, def: T): T => (stt[field] as T | undefined) ?? def
   const numeric = (value: unknown, minimum: number, maximum: number, fallback: number): number => typeof value === "number" && Number.isFinite(value) && value >= minimum && value <= maximum ? value : fallback
+  const gpu = (value: unknown): number | null => typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null
   const libraStyle: LibraStyle = LIBRA_STYLES.includes(tts.libraStyle as LibraStyle) ? tts.libraStyle! : DEFAULT_SETTINGS.tts.libraStyle
   const libraPace: TtsSettings["libraPace"] = libraStyle === "" ? "" : tts.libraPace === "" || tts.libraPace === "slow" || tts.libraPace === "fast" ? tts.libraPace : DEFAULT_SETTINGS.tts.libraPace
   return {
@@ -164,6 +171,7 @@ export function normalizeSettings(value: unknown): VoiceSettings {
       language: pick("language", DEFAULT_SETTINGS.stt.language),
       prompt: pick("prompt", ""),
       temperature: pick("temperature", 0),
+      whisperGpu: gpu(stt.whisperGpu),
     },
     tts: {
       engine: "libra",
@@ -180,6 +188,7 @@ export function normalizeSettings(value: unknown): VoiceSettings {
       libraTemperature: numeric(tts.libraTemperature, 0.05, 2, 0.5),
       libraGap: numeric(tts.libraGap, 0, 10, 0.3),
       libraSampleText: typeof tts.libraSampleText === "string" ? tts.libraSampleText.slice(0, 2000) : DEFAULT_SETTINGS.tts.libraSampleText,
+      libraGpu: gpu(tts.libraGpu),
     },
   }
 }

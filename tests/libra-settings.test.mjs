@@ -57,3 +57,19 @@ test("Plugin volume defaults to 90 and preserves zero without amplification", ()
   for (const volume of [0, 25, 50, 100]) assert.equal(normalizeSettings({ tts: { volume } }).tts.volume, volume)
   for (const volume of [-1, 101, NaN, Infinity, "50"]) assert.equal(normalizeSettings({ tts: { volume } }).tts.volume, 90)
 })
+
+test("GPU selections default to automatic and accept only non-negative integers", () => {
+  const defaults = normalizeSettings(undefined)
+  assert.equal(defaults.stt.whisperGpu, null)
+  assert.equal(defaults.tts.libraGpu, null)
+  for (const gpu of [0, 1, 7]) {
+    const settings = normalizeSettings({ stt: { whisperGpu: gpu }, tts: { libraGpu: gpu } })
+    assert.equal(settings.stt.whisperGpu, gpu)
+    assert.equal(settings.tts.libraGpu, gpu)
+  }
+  for (const gpu of [-1, 1.5, NaN, Infinity, "1", true, {}]) {
+    const settings = normalizeSettings({ stt: { whisperGpu: gpu }, tts: { libraGpu: gpu } })
+    assert.equal(settings.stt.whisperGpu, null)
+    assert.equal(settings.tts.libraGpu, null)
+  }
+})

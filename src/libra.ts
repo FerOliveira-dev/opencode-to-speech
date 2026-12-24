@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { spawnOwned } from "./owned-process.ts"
+import { cudaDeviceEnv, resolveGpu, type GpuInfo } from "./gpus.ts"
 import { appendFileSync, existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -20,6 +21,7 @@ interface LibraOptions {
   seed?: number
   temperature?: number
   gap?: number
+  gpu?: number | null
   warm?: boolean
   onAudio?: (pcm: Buffer) => void
 }
@@ -42,6 +44,7 @@ interface Generation {
 interface Worker {
   child: ChildProcessWithoutNullStreams
   key: string
+  requestedGpu?: number
   closed: Promise<void>
   closing: boolean
   failure?: Error
@@ -185,7 +188,7 @@ function receiveStream(worker: Worker, pending: Generation, part: Buffer): void 
   }
 }
 
-function startWorker(python: string, modelPath: string, script: string, key: string, engine?: LibraOptions["engine"]): Worker {
+function startWorker(python: string, modelPath: string, script: string, key: string, engine?: LibraOptions["engine"], device?: GpuInfo, requestedGpu?: number): Worker {
   const args = ["-u", script, "--model", modelPath]
   if (engine) args.push("--engine", engine)
   const name = "Libra TTS"
@@ -196,10 +199,11 @@ function startWorker(python: string, modelPath: string, script: string, key: str
       LANG: process.env.LANG || "en_US.UTF-8",
       HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1", HF_HUB_DISABLE_TELEMETRY: "1",
       PYTHONDONTWRITEBYTECODE: "1",
+      ...(device === undefined ? {} : cudaDeviceEnv(device)),
     },
   })
   let closed!: () => void
-  const worker: Worker = { child, key, closed: new Promise<void>((resolve) => { closed = resolve }), closing: false, stderr: "", retryable: true }
+  const worker: Worker = { child, key, requestedGpu, closed: new Promise<void>((resolve) => { closed = resolve }), closing: false, stderr: "", retryable: true }
   child.stdout.on("data", (part: Buffer) => receive(worker, part))
   let diagnosticLine = ""
   child.stderr.on("data", (part: Buffer) => {
@@ -310,7 +314,12 @@ async function synthesizeOnce(
   for (const file of files) {
     if (!existsSync(join(modelPath, file))) throw new Error(`Arquivo local do ${name} ausente: ${file}`)
   }
-  const key = JSON.stringify([python, modelPath, script, engine])
+  const requestedGpu = options.gpu == null ? undefined : options.gpu
+  const device = requestedGpu === undefined ? undefined : await resolveGpu(requestedGpu)
+  signal?.throwIfAborted()
+  shutdown?.throwIfAborted()
+  if (options.warm && !state.libraEnabled) throw new Error("O Libra TTS foi desativado durante a pré-carga.")
+  const key = JSON.stringify([python, modelPath, script, engine, device?.uuid ?? device?.index ?? null])
   if (state.active?.closing) {
     await state.active.closed
     return synthesizeOnce(chunks, signal, options, shutdown)
@@ -320,7 +329,7 @@ async function synthesizeOnce(
     await terminate(state.active)
     return synthesizeOnce(chunks, signal, options, shutdown)
   }
-  const worker = state.active ??= startWorker(python, modelPath, script, key, engine)
+  const worker = state.active ??= startWorker(python, modelPath, script, key, engine, device, requestedGpu)
   clearTimeout(worker.idle)
   worker.stderr = ""
   return new Promise<Buffer>((resolve, reject) => {
@@ -346,7 +355,7 @@ export function warmLibra(owner?: symbol, options: LibraOptions = {}): Promise<v
   if (owner) state.owners.add(owner)
   state.libraEnabled = true
   if (state.libraWarming) return state.libraWarming
-  if (state.active && !state.active.closing && state.active.key.includes('"libra"')) return Promise.resolve()
+  if (state.active && !state.active.closing && state.active.key.includes('"libra"') && state.active.requestedGpu === (options.gpu ?? undefined)) return Promise.resolve()
   state.libraWarming = synthesizeLibra([], undefined, { ...options, onAudio: undefined, engine: "libra", warm: true })
     .then(() => {}).finally(() => { state.libraWarming = undefined })
   return state.libraWarming

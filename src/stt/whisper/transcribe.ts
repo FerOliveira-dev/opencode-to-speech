@@ -6,6 +6,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { createServer } from "node:net"
 import { setTimeout as delay } from "node:timers/promises"
+import { cudaDeviceEnv, resolveGpu, type GpuInfo } from "../../gpus.ts"
 import { whisperRuntime } from "./runtime.ts"
 import type { SttSettings } from "../../settings"
 
@@ -15,12 +16,31 @@ const endpoint = "/v1/audio/transcriptions"
 
 const workerKey = Symbol.for("opencode-to-speech.whisper-worker.v2")
 const shutdownKey = Symbol.for("opencode-to-speech.whisper-shutdown")
+type WhisperWorker = Awaited<ReturnType<typeof start>>
+interface SharedWorker {
+  gpu: string | null
+  promise: Promise<WhisperWorker>
+}
 const shared = globalThis as typeof globalThis & {
-  [workerKey]?: ReturnType<typeof start>
+  [workerKey]?: SharedWorker | Promise<WhisperWorker>
   [shutdownKey]?: AbortController
 }
 shared[shutdownKey] ??= new AbortController()
 const RETRY_DELAYS_MS = [250, 500, 1000]
+
+// A previously loaded module instance stored the worker promise directly.
+// Wrap it once so GPU identity stays shared across compatible hot reloads.
+function sharedWorker(): SharedWorker | undefined {
+  const raw = shared[workerKey]
+  if (!raw) return undefined
+  if (typeof (raw as SharedWorker).promise !== "undefined") return raw as SharedWorker
+  const legacy = raw as Promise<WhisperWorker>
+  const entry: SharedWorker = { gpu: null, promise: legacy }
+  shared[workerKey] = entry
+  const clear = () => { if (shared[workerKey] === entry) delete shared[workerKey] }
+  void legacy.then((value) => value.closed.then(clear), clear)
+  return entry
+}
 
 async function localPort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -34,7 +54,7 @@ async function localPort(): Promise<number> {
   })
 }
 
-async function start() {
+async function start(device?: GpuInfo) {
   const runtime = whisperRuntime(root)
   const port = runtime.transport === "tcp" ? await localPort() : undefined
   const prefix = runtime.transport === "tcp" ? `/${randomUUID()}` : ""
@@ -45,6 +65,7 @@ async function start() {
   const args = port ? ["--host", "127.0.0.1", "--port", String(port), "--request-path", prefix] : ["--host", socket]
   // Never serve files from the user's current project or forward shell credentials.
   const env = Object.fromEntries(["HOME", "PATH", "LANG", "TMPDIR"].filter((key) => process.env[key]).map((key) => [key, process.env[key]]))
+  if (device !== undefined) Object.assign(env, cudaDeviceEnv(device))
   let child: ReturnType<typeof spawnOwned>
   try {
     child = spawnOwned(runtime.executable, ["-m", model, ...args, "--inference-path", endpoint, "--public", directory], { stdio: "pipe", cwd: directory, env })
@@ -81,13 +102,30 @@ async function start() {
   return { child, address, prefix, lifetime, ready, closed }
 }
 
-function worker() {
-  if (shared[workerKey]) return shared[workerKey]!
-  const pending = start()
-  shared[workerKey] = pending
-  const clear = () => { if (shared[workerKey] === pending) delete shared[workerKey] }
-  void pending.then((current) => current.closed.then(clear), clear)
-  return pending
+async function retire(pending: Promise<WhisperWorker>) {
+  const current = await pending.catch(() => undefined)
+  if (!current) return
+  try { current.child.kill("SIGKILL") } catch { /* already gone */ }
+  await current.closed
+}
+
+async function worker(gpu?: number | null) {
+  const device = gpu == null ? undefined : await resolveGpu(gpu)
+  const key = device ? device.uuid ?? `index:${device.index}` : null
+  for (;;) {
+    const current = sharedWorker()
+    if (!current) {
+      const pending = start(device)
+      const entry: SharedWorker = { gpu: key, promise: pending }
+      shared[workerKey] = entry
+      const clear = () => { if (shared[workerKey] === entry) delete shared[workerKey] }
+      void pending.then((value) => value.closed.then(clear), clear)
+      return pending
+    }
+    if (current.gpu === key) return current.promise
+    await retire(current.promise)
+    if (shared[workerKey] === current) delete shared[workerKey]
+  }
 }
 
 function call(address: { socketPath: string } | { hostname: string; port: number }, path: string, signal: AbortSignal, body?: Buffer, type?: string) {
@@ -105,19 +143,23 @@ function call(address: { socketPath: string } | { hostname: string; port: number
   })
 }
 
-export async function warmWhisper(): Promise<void> {
-  await (await worker()).ready
+export async function warmWhisper(gpu?: number | null): Promise<void> {
+  await (await worker(gpu)).ready
 }
 
 export async function stopWhisper(): Promise<void> {
   shared[shutdownKey]!.abort(new Error("Ditado interrompido ao encerrar o Whisper local."))
   shared[shutdownKey] = new AbortController()
-  const pending = shared[workerKey]
-  if (!pending) return
-  const current = await pending.catch(() => undefined)
-  if (!current) return
+  const entry = sharedWorker()
+  if (!entry) return
+  const current = await entry.promise.catch(() => undefined)
+  if (!current) {
+    if (shared[workerKey] === entry) delete shared[workerKey]
+    return
+  }
   current.child.kill("SIGKILL")
   await current.closed
+  if (shared[workerKey] === entry) delete shared[workerKey]
 }
 
 export async function transcribeWhisper(audio: Buffer, settings: SttSettings, signal?: AbortSignal): Promise<string> {
@@ -138,11 +180,11 @@ export async function transcribeWhisper(audio: Buffer, settings: SttSettings, si
   ])
   for (let attempt = 0; ; attempt++) {
     operationSignal.throwIfAborted()
-    let current: Awaited<ReturnType<typeof start>> | undefined
+    let current: WhisperWorker | undefined
     let retryable = false
     let restart = true
     try {
-      current = await untilAborted(worker(), operationSignal)
+      current = await untilAborted(worker(settings.whisperGpu), operationSignal)
       retryable = true
       await untilAborted(current.ready, operationSignal)
       const requestSignal = AbortSignal.any([current.lifetime.signal, AbortSignal.timeout(43_000), operationSignal])

@@ -61,7 +61,8 @@ var DEFAULT_SETTINGS = {
     hasGroqKey: false,
     language: "pt",
     prompt: "",
-    temperature: 0
+    temperature: 0,
+    whisperGpu: null
   },
   tts: {
     engine: "libra",
@@ -76,7 +77,8 @@ var DEFAULT_SETTINGS = {
     libraSeed: 0,
     libraTemperature: 0.5,
     libraGap: 0.3,
-    libraSampleText: "Ol\xE1! A leitura em voz alta est\xE1 funcionando."
+    libraSampleText: "Ol\xE1! A leitura em voz alta est\xE1 funcionando.",
+    libraGpu: null
   }
 };
 function normalizeSettings(value) {
@@ -87,6 +89,7 @@ function normalizeSettings(value) {
   const tts = raw.tts ?? {};
   const pick = (field, def) => stt[field] ?? def;
   const numeric = (value2, minimum, maximum, fallback2) => typeof value2 === "number" && Number.isFinite(value2) && value2 >= minimum && value2 <= maximum ? value2 : fallback2;
+  const gpu = (value2) => typeof value2 === "number" && Number.isInteger(value2) && value2 >= 0 ? value2 : null;
   const libraStyle = LIBRA_STYLES.includes(tts.libraStyle) ? tts.libraStyle : DEFAULT_SETTINGS.tts.libraStyle;
   const libraPace = libraStyle === "" ? "" : tts.libraPace === "" || tts.libraPace === "slow" || tts.libraPace === "fast" ? tts.libraPace : DEFAULT_SETTINGS.tts.libraPace;
   return {
@@ -104,7 +107,8 @@ function normalizeSettings(value) {
       hasGroqKey: false,
       language: pick("language", DEFAULT_SETTINGS.stt.language),
       prompt: pick("prompt", ""),
-      temperature: pick("temperature", 0)
+      temperature: pick("temperature", 0),
+      whisperGpu: gpu(stt.whisperGpu)
     },
     tts: {
       engine: "libra",
@@ -120,7 +124,8 @@ function normalizeSettings(value) {
       libraSeed: Number.isInteger(tts.libraSeed) ? numeric(tts.libraSeed, 0, 2147483647, 0) : 0,
       libraTemperature: numeric(tts.libraTemperature, 0.05, 2, 0.5),
       libraGap: numeric(tts.libraGap, 0, 10, 0.3),
-      libraSampleText: typeof tts.libraSampleText === "string" ? tts.libraSampleText.slice(0, 2e3) : DEFAULT_SETTINGS.tts.libraSampleText
+      libraSampleText: typeof tts.libraSampleText === "string" ? tts.libraSampleText.slice(0, 2e3) : DEFAULT_SETTINGS.tts.libraSampleText,
+      libraGpu: gpu(tts.libraGpu)
     }
   };
 }
@@ -3184,7 +3189,8 @@ function createSettingsPage(ctx, rt) {
     loadToken: 0,
     lastSelection: "",
     micCapture: null,
-    micLevelAt: 0
+    micLevelAt: 0,
+    gpus: []
   };
   function addField(key, initial, onInput) {
     const editor = ctx.CreateEditor(initial);
@@ -3256,18 +3262,36 @@ function createSettingsPage(ctx, rt) {
     }
     return list;
   };
+  function gpuOptions(current) {
+    const value = current == null ? "" : String(current);
+    const options = [
+      { value: "", label: "Autom\xE1tica" },
+      ...state.gpus.map((gpu) => ({
+        value: String(gpu.index),
+        label: `${gpu.index} \xB7 ${gpu.name}`
+      }))
+    ];
+    if (value && !options.some((option) => option.value === value)) {
+      options.push({ value, label: `GPU ${value} (indispon\xEDvel)` });
+    }
+    return { options, value };
+  }
+  const gpuValue = (event) => event.value === "" ? null : Number(event.value);
   async function refreshLists() {
     const token = ++state.loadToken;
     state.loading = true;
     rt.refresh();
+    const rpc = (method, input, fallback) => typeof rt.rpc === "function" ? rt.rpc(method, input).catch(() => fallback) : Promise.resolve(fallback);
     try {
-      const [modelResult, voiceResult] = await Promise.all([
-        rt.rpc("listModels", { provider: s().provider }).catch(() => ({ models: [] })),
-        rt.rpc("listVoices", {}).catch(() => ({ voices: [] }))
+      const [modelResult, voiceResult, gpuResult] = await Promise.all([
+        rpc("listModels", { provider: s().provider }, { models: [] }),
+        rpc("listVoices", {}, { voices: [] }),
+        rpc("listGpus", {}, { gpus: [] })
       ]);
       if (token !== state.loadToken) return;
       state.models = modelResult && modelResult.models || [];
       state.voices = voiceResult && voiceResult.voices || [];
+      state.gpus = gpuResult && gpuResult.gpus || [];
     } finally {
       if (token === state.loadToken) {
         state.loading = false;
@@ -3347,7 +3371,7 @@ function createSettingsPage(ctx, rt) {
   function render(view) {
     const micWidth = Math.max(0, Math.min(100, Math.round(state.micLevel * 400)));
     const editorsKey = Array.from(fields.values()).map((field) => field.editor.Version()).join(",");
-    return view.Memo("voice-settings", `${rt.sig.Version()}|${editorsKey}|${state.loading}|${state.playingSample}|${state.micActive}|${micWidth}|${state.micError}|${modelInstalls.key()}|${state.models.length}|${state.voices.length}`, () => {
+    return view.Memo("voice-settings", `${rt.sig.Version()}|${editorsKey}|${state.loading}|${state.playingSample}|${state.micActive}|${micWidth}|${state.micError}|${modelInstalls.key()}|${state.models.length}|${state.voices.length}|${state.gpus.length}`, () => {
       const current = settings();
       const stt = s();
       const tts = t();
@@ -3387,6 +3411,8 @@ function createSettingsPage(ctx, rt) {
         voices.map((voice) => ({ value: voice.shortName, label: voice.shortName })),
         tts.voice
       );
+      const whisperGpu = gpuOptions(stt.whisperGpu);
+      const libraGpu = gpuOptions(tts.libraGpu);
       const modelRow = stt.provider === "whisper" || stt.provider === "nemotron" ? null : textRow(
         "stt-model",
         "Model",
@@ -3422,6 +3448,21 @@ function createSettingsPage(ctx, rt) {
           })
         ),
         ...stt.provider === "whisper" || stt.provider === "nemotron" ? [modelInstalls.render(stt.provider)] : [],
+        ...stt.provider === "whisper" && state.gpus.length > 1 ? [
+          row(
+            "stt-gpu",
+            "GPU do Whisper",
+            "Dispositivo CUDA usado pelo Whisper local. Autom\xE1tica usa a GPU padr\xE3o do CUDA.",
+            settingsSelect({
+              key: "stt-gpu-select",
+              options: whisperGpu.options,
+              value: whisperGpu.value,
+              onChange: (event) => patchStt({ whisperGpu: gpuValue(event) }),
+              label: "GPU do Whisper",
+              w: 280
+            })
+          )
+        ] : [],
         ...modelRow ? [modelRow] : [],
         row(
           "stt-language",
@@ -3566,6 +3607,21 @@ function createSettingsPage(ctx, rt) {
       if (tts.engine === "libra") {
         rowsTts.push(
           modelInstalls.render("libra"),
+          ...state.gpus.length > 1 ? [
+            row(
+              "tts-gpu",
+              "GPU do Libra",
+              "Dispositivo CUDA usado pelo Libra TTS. Autom\xE1tica usa a GPU padr\xE3o do CUDA.",
+              settingsSelect({
+                key: "tts-gpu-select",
+                options: libraGpu.options,
+                value: libraGpu.value,
+                onChange: (event) => patchTts({ libraGpu: gpuValue(event) }),
+                label: "GPU do Libra",
+                w: 280
+              })
+            )
+          ] : [],
           row(
             "tts-voice",
             "Voz",

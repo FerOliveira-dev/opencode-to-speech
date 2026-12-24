@@ -65,6 +65,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
     lastSelection: "",
     micCapture: null as any,
     micLevelAt: 0,
+    gpus: [] as { index: number; name: string; memoryMb?: number }[],
   }
 
   function addField(key: string, initial: string, onInput: (value: string) => void): Field {
@@ -148,18 +149,39 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
     return list
   }
 
+  function gpuOptions(current: number | null | undefined) {
+    const value = current == null ? "" : String(current)
+    const options = [
+      { value: "", label: "Automática" },
+      ...state.gpus.map((gpu: any) => ({
+        value: String(gpu.index),
+        label: `${gpu.index} · ${gpu.name}`,
+      })),
+    ]
+    if (value && !options.some((option) => option.value === value)) {
+      options.push({ value, label: `GPU ${value} (indisponível)` })
+    }
+    return { options, value }
+  }
+
+  const gpuValue = (event: any): number | null => event.value === "" ? null : Number(event.value)
+
   async function refreshLists() {
     const token = ++state.loadToken
     state.loading = true
     rt.refresh()
+    const rpc = (method: string, input: any, fallback: any) =>
+      typeof rt.rpc === "function" ? rt.rpc(method, input).catch(() => fallback) : Promise.resolve(fallback)
     try {
-      const [modelResult, voiceResult] = await Promise.all([
-        rt.rpc("listModels", { provider: s().provider }).catch(() => ({ models: [] })),
-        rt.rpc("listVoices", {}).catch(() => ({ voices: [] })),
+      const [modelResult, voiceResult, gpuResult] = await Promise.all([
+        rpc("listModels", { provider: s().provider }, { models: [] }),
+        rpc("listVoices", {}, { voices: [] }),
+        rpc("listGpus", {}, { gpus: [] }),
       ])
       if (token !== state.loadToken) return
       state.models = (modelResult && modelResult.models) || []
       state.voices = (voiceResult && voiceResult.voices) || []
+      state.gpus = (gpuResult && gpuResult.gpus) || []
     } finally {
       if (token === state.loadToken) {
         state.loading = false
@@ -249,7 +271,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
     const editorsKey = Array.from(fields.values())
       .map((field) => field.editor.Version())
       .join(",")
-    return view.Memo("voice-settings", `${rt.sig.Version()}|${editorsKey}|${state.loading}|${state.playingSample}|${state.micActive}|${micWidth}|${state.micError}|${modelInstalls.key()}|${state.models.length}|${state.voices.length}`, () => {
+    return view.Memo("voice-settings", `${rt.sig.Version()}|${editorsKey}|${state.loading}|${state.playingSample}|${state.micActive}|${micWidth}|${state.micError}|${modelInstalls.key()}|${state.models.length}|${state.voices.length}|${state.gpus.length}`, () => {
       const current = settings()
       const stt = s()
       const tts = t()
@@ -294,6 +316,8 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
         voices.map((voice: any) => ({ value: voice.shortName, label: voice.shortName })),
         tts.voice,
       )
+      const whisperGpu = gpuOptions(stt.whisperGpu)
+      const libraGpu = gpuOptions(tts.libraGpu)
 
       const modelRow = stt.provider === "whisper" || stt.provider === "nemotron"
         ? null : textRow(
@@ -333,6 +357,23 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
         ),
         ...(stt.provider === "whisper" || stt.provider === "nemotron"
           ? [modelInstalls.render(stt.provider)] : []),
+        ...(stt.provider === "whisper" && state.gpus.length > 1
+          ? [
+              row(
+                "stt-gpu",
+                "GPU do Whisper",
+                "Dispositivo CUDA usado pelo Whisper local. Automática usa a GPU padrão do CUDA.",
+                settingsSelect({
+                  key: "stt-gpu-select",
+                  options: whisperGpu.options,
+                  value: whisperGpu.value,
+                  onChange: (event: any) => patchStt({ whisperGpu: gpuValue(event) }),
+                  label: "GPU do Whisper",
+                  w: 280,
+                }),
+              ),
+            ]
+          : []),
         ...(modelRow ? [modelRow] : []),
         row(
           "stt-language",
@@ -487,6 +528,23 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
       if (tts.engine === "libra") {
         rowsTts.push(
           modelInstalls.render("libra"),
+          ...(state.gpus.length > 1
+            ? [
+                row(
+                  "tts-gpu",
+                  "GPU do Libra",
+                  "Dispositivo CUDA usado pelo Libra TTS. Automática usa a GPU padrão do CUDA.",
+                  settingsSelect({
+                    key: "tts-gpu-select",
+                    options: libraGpu.options,
+                    value: libraGpu.value,
+                    onChange: (event: any) => patchTts({ libraGpu: gpuValue(event) }),
+                    label: "GPU do Libra",
+                    w: 280,
+                  }),
+                ),
+              ]
+            : []),
           row(
             "tts-voice",
             "Voz",

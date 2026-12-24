@@ -30,6 +30,7 @@ const settings = {
         language: { type: "string" },
         prompt: { type: "string" },
         temperature: { type: "number" },
+        whisperGpu: { type: ["integer", "null"] },
       },
       additionalProperties: false,
     },
@@ -49,6 +50,7 @@ const settings = {
         libraTemperature: { type: "number" },
         libraGap: { type: "number" },
         libraSampleText: { type: "string" },
+        libraGpu: { type: ["integer", "null"] },
       },
       additionalProperties: false,
     },
@@ -172,6 +174,26 @@ export const Voice = Rpc.define({
           }),
         },
         required: ["voices"],
+        additionalProperties: false,
+      },
+    },
+    listGpus: {
+      input: empty,
+      output: {
+        type: "object",
+        properties: {
+          gpus: stringArray({
+            type: "object",
+            properties: {
+              index: { type: "integer" },
+              name: { type: "string" },
+              memoryMb: { type: "integer" },
+            },
+            required: ["index", "name"],
+            additionalProperties: false,
+          }),
+        },
+        required: ["gpus"],
         additionalProperties: false,
       },
     },

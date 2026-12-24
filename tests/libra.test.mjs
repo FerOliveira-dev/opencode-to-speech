@@ -45,6 +45,34 @@ test("Libra reuses one offline, credential-free worker for successive WAVs", () 
   await assertExited(options.modelPath)
 }))
 
+test("Libra passes the selected CUDA GPU to workers and restarts when it changes", async () => {
+  const bin = await mkdtemp(join(tmpdir(), "libra-gpu-bin-"))
+  const previous = process.env.PATH
+  try {
+    await writeFile(join(bin, "nvidia-smi"), "#!/bin/sh\nprintf '0, GPU-00000000-0000-0000-0000-000000000000, GPU Zero, 24576\\n1, GPU-11111111-1111-1111-1111-111111111111, GPU One, 24576\\n'\n", { mode: 0o755 })
+    process.env.PATH = `${bin}:${previous ?? ""}`
+    await fixture(async (options) => {
+      await synthesizeLibra(["gpu one"], undefined, { ...options, gpu: 1 })
+      assert.equal(await readFile(join(options.modelPath, "cuda.txt"), "utf8"), "GPU-11111111-1111-1111-1111-111111111111")
+      assert.equal(await readFile(join(options.modelPath, "cuda-order.txt"), "utf8"), "")
+      const pid = Number(await readFile(join(options.modelPath, "worker.pid"), "utf8"))
+      await synthesizeLibra(["automatic"], undefined, { ...options, gpu: null })
+      assert.equal(await readFile(join(options.modelPath, "cuda.txt"), "utf8"), "")
+      assert.equal(await readFile(join(options.modelPath, "cuda-order.txt"), "utf8"), "")
+      assert.notEqual(Number(await readFile(join(options.modelPath, "worker.pid"), "utf8")), pid)
+      await synthesizeLibra(["missing gpu"], undefined, { ...options, gpu: 9 })
+      assert.equal(await readFile(join(options.modelPath, "cuda.txt"), "utf8"), "")
+      assert.equal(await readFile(join(options.modelPath, "cuda-order.txt"), "utf8"), "")
+      assert.equal((await synthesizeLibra(["still works"], undefined, { ...options, gpu: 9 })).toString("ascii", 0, 4), "RIFF")
+      await stopLibra()
+      await assertExited(options.modelPath)
+    })
+  } finally {
+    process.env.PATH = previous
+    await rm(bin, { recursive: true, force: true })
+  }
+})
+
 test("Libra validates its complete local assets and reuses the offline worker", () => fixture(async (options) => {
   await mkdir(join(options.modelPath, "frontend"), { recursive: true })
   for (const file of ["config.json", "codec.safetensors", "frontend/en_lexicon.tsv", "frontend/en_acronyms.txt", "frontend/zh_rare_tokens.json"]) {
