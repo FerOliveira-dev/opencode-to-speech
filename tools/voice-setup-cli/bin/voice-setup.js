@@ -16,7 +16,7 @@ const environment = Object.fromEntries(
 
 if (process.argv.slice(2).some((argument) => argument === "--help" || argument === "-h")) {
   console.log("Usage: ./setup.sh [--stt whisper|nemotron] [--component libra|whisper|nemotron] [--confirm] [--destination DIRECTORY] [--bootstrap-only]")
-  console.log("Bootstraps Node.js and Python locally, then prepares Libra and the selected dictation model. Without --stt, setup asks which dictation to install: Nemotron (recommended, streaming) or Whisper (stable, recorded audio). Nemotron supports Apple Silicon and Linux x64; Linux requires PortAudio.")
+  console.log("Bootstraps Node.js and Python locally, then prepares Libra and the selected dictation model. Without --stt, setup asks which dictation to install: Nemotron (recommended, streaming) or Whisper (stable, recorded audio). The prompt waits 30 seconds, then selects Nemotron; VOICE_SETUP_CHOICE_TIMEOUT changes the wait in seconds. Nemotron supports Apple Silicon and Linux x64; Linux requires PortAudio.")
   process.exit(0)
 }
 

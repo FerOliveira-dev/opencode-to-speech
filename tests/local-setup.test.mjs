@@ -114,12 +114,16 @@ test("setup rejects invalid STT choices before provisioning runtimes", () => {
   }
 })
 
+const realPython = spawnSync(process.env.TEST_PYTHON || "python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout.trim()
+
 test("setup asks which dictation to install, recommending Nemotron and keeping Whisper as stable", () => {
   const source = readFileSync("setup.sh", "utf8").split("\nMODE=")[0]
   const root = mkdtempSync(join(tmpdir(), "voice-stt-prompt-"))
   const run = (inputFile, variables) => spawnSync("sh", ["-s"], {
     encoding: "utf8",
     input: `${source}
+HOME_DIR=${JSON.stringify(root)}
+PYTHON_BIN=${JSON.stringify(realPython)}
 ${variables}
 choose_stt ${JSON.stringify(inputFile)} /dev/null
 printf 'STT=%s\\n' "$STT"
@@ -134,6 +138,7 @@ printf 'STT=%s\\n' "$STT"
       assert.equal(result.status, 0, result.stderr)
       assert.match(result.stdout, /Nemotron \(recommended\)/)
       assert.match(result.stdout, /Whisper \(stable\)/)
+      assert.match(result.stdout, /Sem resposta em 30 s, usa Nemotron/)
       assert.ok(result.stdout.includes(`STT=${expected}`), result.stdout)
     }
 
@@ -161,6 +166,33 @@ printf 'STT=%s\\n' "$STT"
     const singleComponent = run(join(root, "missing-tty"), 'COMPONENT=whisper\nNODE_PLATFORM=darwin-arm64\nSTT=""')
     assert.equal(singleComponent.status, 0, singleComponent.stderr)
     assert.match(singleComponent.stdout, /STT=\n/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("setup choice times out and selects Nemotron instead of hanging", () => {
+  const source = readFileSync("setup.sh", "utf8").split("\nMODE=")[0]
+  const root = mkdtempSync(join(tmpdir(), "voice-stt-timeout-"))
+  const script = join(root, "choice-timeout.sh")
+  const fifo = join(root, "choice.fifo")
+  writeFileSync(script, `${source}
+HOME_DIR=${JSON.stringify(root)}
+PYTHON_BIN=${JSON.stringify(realPython)}
+COMPONENT=all
+NODE_PLATFORM=linux-x64
+STT=""
+VOICE_SETUP_CHOICE_TIMEOUT=1
+mkfifo ${JSON.stringify(fifo)}
+exec 3<>${JSON.stringify(fifo)}
+choose_stt ${JSON.stringify(fifo)} /dev/null
+printf 'STT=%s\\n' "$STT"
+`)
+  try {
+    const result = spawnSync("sh", [script], { encoding: "utf8" })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Tempo esgotado sem resposta; usando Nemotron \(recommended\)/)
+    assert.ok(result.stdout.includes("STT=nemotron"), result.stdout)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -230,7 +262,6 @@ test("OpenCode package ships its setup files without a Git preparation build scr
 
 const REVISION = "b".repeat(40)
 const SPEC = "github:FerOliveira-dev/opencode-to-speech#main"
-const realPython = spawnSync(process.env.TEST_PYTHON || "python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout.trim()
 
 function runtimeFixture(root) {
   const runtime = join(root, "runtime with spaces")

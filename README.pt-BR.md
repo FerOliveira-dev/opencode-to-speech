@@ -26,7 +26,7 @@ No terminal, execute este único comando:
 curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-speech/main/setup.sh | sh
 ```
 
-O comando pede ao OpenCode para instalar o plugin, localiza os arquivos do projeto baixados pelo próprio OpenCode e executa o setup dentro dessa pasta. Ele instala e valida Node.js 22 e Python 3.12 localmente, sem `sudo`, e prepara **Libra e o motor de ditado escolhido**. Em Mac e Linux suportados, o setup pergunta qual ditado instalar: Nemotron (recomendado, streaming contínuo) ou Whisper (estável, áudio gravado). Pressionar Enter seleciona o Nemotron recomendado; sem terminal interativo, usa Whisper (estável). Não é necessário clonar o projeto nem instalar Node.js ou Python antes. Use o OpenCode Desktop 2.x.
+O comando pede ao OpenCode para instalar o plugin, localiza os arquivos do projeto baixados pelo próprio OpenCode e executa o setup dentro dessa pasta. Ele instala e valida Node.js 22 e Python 3.12 localmente, sem `sudo`, e prepara **Libra e o motor de ditado escolhido**. Em Mac e Linux suportados, o setup pergunta qual ditado instalar: Nemotron (recomendado, streaming contínuo) ou Whisper (estável, áudio gravado). Pressionar Enter seleciona o Nemotron recomendado; a pergunta aguarda 30 segundos e, sem resposta, segue com Nemotron automaticamente (use `VOICE_SETUP_CHOICE_TIMEOUT` em segundos para alterar), e sem terminal interativo, usa Whisper (estável). Não é necessário clonar o projeto nem instalar Node.js ou Python antes. Use o OpenCode Desktop 2.x.
 
 Para pré-definir a escolha (também funciona via pipe):
 

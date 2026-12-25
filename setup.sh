@@ -19,6 +19,22 @@ fail() {
   exit 1
 }
 
+clean_env() {
+  # Forward network policy and the desktop audio session directory, never arbitrary credentials or options
+  # that can disable TLS verification. Do not invent empty certificate paths.
+  for key in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy \
+    SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE REQUESTS_CA_BUNDLE PIP_CERT GIT_SSL_CAINFO GIT_SSL_CAPATH \
+    XDG_RUNTIME_DIR; do
+    if value=$(printenv "$key"); then set -- "$key=$value" "$@"; fi
+  done
+  env -i \
+    HOME="$HOME_DIR" \
+    PATH="$PATH" \
+    TMPDIR="${TMPDIR:-/tmp}" \
+    LANG="${LANG:-C}" \
+    "$@"
+}
+
 remove_plugin_spec() {
   spec=$1
   output=$("$OPENCODE_BIN" plugin remove "$spec") || return 1
@@ -99,6 +115,7 @@ Uso: curl -fsSL https://raw.githubusercontent.com/FerOliveira-dev/opencode-to-sp
 Instala o plugin pelo OpenCode (`opencode plugin add`) e prepara Node.js, Python, Libra e o ditado escolhido.
 O setup pergunta qual ditado instalar: Nemotron (recommended, streaming contínuo) ou Whisper (stable, áudio gravado).
 --stt pré-define Whisper ou Nemotron sem perguntar. Sem ele, pergunta no terminal; sem terminal, usa Whisper (stable).
+A pergunta aguarda 30 segundos; sem resposta, usa Nemotron (recommended). VOICE_SETUP_CHOICE_TIMEOUT altera o tempo em segundos.
 --component instala somente o modelo informado, sem perguntar nem instalar os demais.
 Nemotron usa captura contínua no Mac Apple Silicon e Linux x64, sem Swift.
 No Linux, requer a biblioteca PortAudio do sistema (libportaudio2 no Ubuntu).
@@ -108,6 +125,40 @@ Exemplo: curl -fsSL .../setup.sh | sh -s -- --opencode-version 2.6
 --bootstrap-only instala e valida Node.js e Python, sem baixar modelos.
 --destination isola modelos e runtimes de voz, preservando a instalação padrão.
 EOF
+}
+
+# Lê uma linha do terminal com limite de tempo sem bloquear o setup.
+# Retorna 124 quando o tempo esgota, 1 em erro/EOF e 0 com a linha em stdout.
+read_choice() {
+  input=$1
+  choice_timeout=$2
+  if [ -n "${PYTHON_BIN:-}" ] && [ -x "$PYTHON_BIN" ]; then
+    clean_env "$PYTHON_BIN" -c '
+import os, select, sys
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY)
+except OSError:
+    sys.exit(1)
+ready, _, _ = select.select([fd], [], [], float(sys.argv[2]))
+if not ready:
+    os.close(fd)
+    sys.exit(124)
+data = bytearray()
+while b"\n" not in data:
+    chunk = os.read(fd, 1024)
+    if not chunk:
+        break
+    data.extend(chunk)
+os.close(fd)
+if not data:
+    sys.exit(1)
+line = data.split(b"\n", 1)[0].rstrip(b"\r")
+sys.stdout.write(line.decode("utf-8", "replace"))
+' "$input" "$choice_timeout"
+    return $?
+  fi
+  IFS= read -r choice <"$input" || return 1
+  printf '%s' "$choice"
 }
 
 # Escolhe o ditado local quando o setup instala o conjunto completo.
@@ -122,11 +173,29 @@ choose_stt() {
     return 0
   fi
   if ( : <"$input_tty" ) 2>/dev/null; then
+    choice_timeout=${VOICE_SETUP_CHOICE_TIMEOUT:-30}
+    case "$choice_timeout" in
+      ''|*[!0-9]*) fail "VOICE_SETUP_CHOICE_TIMEOUT inválido; use um número inteiro positivo de segundos." ;;
+    esac
+    [ "$choice_timeout" -gt 0 ] 2>/dev/null || fail "VOICE_SETUP_CHOICE_TIMEOUT inválido; use um número inteiro positivo de segundos."
     say "Escolha o ditado que será instalado:"
     say "  1) Nemotron (recommended) - streaming contínuo"
     say "  2) Whisper (stable) - áudio gravado"
+    say "Sem resposta em $choice_timeout s, usa Nemotron (recommended)."
     printf 'Opção [1]: ' >"$output_tty"
-    IFS= read -r choice <"$input_tty" || fail "não foi possível ler a escolha; use --stt."
+    choice=
+    if choice=$(read_choice "$input_tty" "$choice_timeout"); then
+      read_status=0
+    else
+      read_status=$?
+    fi
+    if [ "$read_status" -eq 124 ]; then
+      printf '\n' >"$output_tty"
+      say "Tempo esgotado sem resposta; usando Nemotron (recommended)."
+      STT="nemotron"
+      return 0
+    fi
+    [ "$read_status" -eq 0 ] || fail "não foi possível ler a escolha; use --stt."
     case "$choice" in
       ""|1|nemotron) STT="nemotron" ;;
       2|whisper) STT="whisper" ;;
@@ -212,22 +281,6 @@ elif command -v sha256sum >/dev/null 2>&1; then
 else
   fail "ferramenta SHA-256 não encontrada (shasum ou sha256sum)."
 fi
-
-clean_env() {
-  # Forward network policy and the desktop audio session directory, never arbitrary credentials or options
-  # that can disable TLS verification. Do not invent empty certificate paths.
-  for key in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy \
-    SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE REQUESTS_CA_BUNDLE PIP_CERT GIT_SSL_CAINFO GIT_SSL_CAPATH \
-    XDG_RUNTIME_DIR; do
-    if value=$(printenv "$key"); then set -- "$key=$value" "$@"; fi
-  done
-  env -i \
-    HOME="$HOME_DIR" \
-    PATH="$PATH" \
-    TMPDIR="${TMPDIR:-/tmp}" \
-    LANG="${LANG:-C}" \
-    "$@"
-}
 
 download() {
   url=$1
