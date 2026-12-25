@@ -113,8 +113,17 @@ test("GPU labels show a compact nvidia-smi index before the model name", async (
   ])
 })
 
-test("Nemotron and remote or local STT engines hide the GPU selector", async () => {
-  for (const provider of ["nemotron", "openrouter", "groq", "local"]) {
+test("Nemotron exposes its own selector while remote or local STT engines hide it", async () => {
+  const { tree, render, changes } = await fixture("nemotron", TWO_GPUS)
+  const select = find(tree, "stt-gpu-select")
+  assert.ok(select)
+  assert.deepEqual(Array.from(select.props.options, option => option.value), ["", "0", "1"])
+  assert.equal(select.props.value, "")
+  select.props.onChange({ value: "1" })
+  assert.equal(changes.at(-1).stt.nemotronGpu, 1)
+  assert.equal(changes.at(-1).stt.whisperGpu, null)
+  assert.equal(find(render(), "stt-gpu-select").props.value, "1")
+  for (const provider of ["openrouter", "groq", "local"]) {
     const { tree } = await fixture(provider, TWO_GPUS)
     assert.equal(find(tree, "stt-gpu-select"), undefined, provider)
     assert.ok(find(tree, "tts-gpu-select"), provider)

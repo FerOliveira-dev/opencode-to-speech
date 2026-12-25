@@ -3,6 +3,21 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { whisperRuntime } from "./stt/whisper/runtime.ts"
 
+const NEMOTRON_FILES = [
+  "config.json", "generation_config.json", "processor_config.json",
+  "tokenizer.json", "tokenizer_config.json", "model.safetensors",
+]
+
+function nemotronCaptureReady(path: string): boolean {
+  if (!fileAvailable(path)) return false
+  try {
+    const metadata = JSON.parse(readFileSync(path, "utf8"))
+    return metadata?.runtime === "transformers" &&
+      metadata?.model === "nemotron-3.5-asr-streaming-0.6b" &&
+      (process.platform !== "linux" || metadata?.cuda === true)
+  } catch { return false }
+}
+
 export interface SetupStatus {
   supported: boolean
   libraReady: boolean
@@ -51,8 +66,8 @@ export function setupStatus(root = join(homedir(), ".local/share/opencode/voice-
     whisperReady: fileAvailable(executable) &&
       fileAvailable(join(root, "whisper-cpp/ggml-large-v3-turbo-q5_0.bin")),
     nemotronReady: fileAvailable(join(root, "nemotron/.venv/bin/python")) &&
-      fileAvailable(join(root, "nemotron/capture.json")) &&
-      ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"].every(name =>
-        fileAvailable(join(root, "nemotron/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11", name))),
+      nemotronCaptureReady(join(root, "nemotron/capture.json")) &&
+      NEMOTRON_FILES.every(name =>
+        fileAvailable(join(root, "nemotron/nemotron-3.5-asr-streaming-0.6b", name))),
   }
 }

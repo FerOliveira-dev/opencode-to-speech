@@ -101,7 +101,7 @@ export function serverState(overrides = {}) {
   const state = {
     settings: {
       enabled: true,
-      stt: { provider: "openrouter", openrouterModel: "open-model", groqModel: "groq-model", localModel: "local-model", localBaseUrl: "http://localhost:8000", language: "", prompt: "", temperature: 0, whisperGpu: null },
+      stt: { provider: "openrouter", openrouterModel: "open-model", groqModel: "groq-model", localModel: "local-model", localBaseUrl: "http://localhost:8000", language: "", prompt: "", temperature: 0, whisperGpu: null, nemotronGpu: null, nemotronLanguage: "auto" },
       tts: { engine: "libra", voice: "nina", rate: 1, volume: 100, autoSpeak: false, autoSpeakShortcut: "ctrl+alt+w", libraStyle: "", libraLanguage: "pt", libraPace: "", libraSeed: 1, libraTemperature: 0.5, libraGap: 0.3, libraSampleText: "teste", libraGpu: null },
     },
     saved: [],

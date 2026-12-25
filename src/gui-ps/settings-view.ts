@@ -1,7 +1,7 @@
 // @ts-nocheck
 // Voice settings page on the host's native settings controls.
 
-import { LIBRA_VOICES, LIBRA_LANGUAGES, LIBRA_STYLE_OPTIONS, type VoiceSettings } from "../settings"
+import { LIBRA_VOICES, LIBRA_LANGUAGES, LIBRA_STYLE_OPTIONS, NEMOTRON_LANGUAGE_OPTIONS, type VoiceSettings } from "../settings"
 import { ui, errorMessage, base64ToBytes, type Runtime } from "./core"
 import { createModelInstallControls } from "./model-install"
 
@@ -317,6 +317,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
         tts.voice,
       )
       const whisperGpu = gpuOptions(stt.whisperGpu)
+      const nemotronGpu = gpuOptions(stt.nemotronGpu)
       const libraGpu = gpuOptions(tts.libraGpu)
 
       const modelRow = stt.provider === "whisper" || stt.provider === "nemotron"
@@ -357,18 +358,22 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
         ),
         ...(stt.provider === "whisper" || stt.provider === "nemotron"
           ? [modelInstalls.render(stt.provider)] : []),
-        ...(stt.provider === "whisper" && state.gpus.length > 1
+        ...((stt.provider === "whisper" || stt.provider === "nemotron") && state.gpus.length > 1
           ? [
               row(
                 "stt-gpu",
-                "GPU do Whisper",
-                "Dispositivo CUDA usado pelo Whisper local. Automática usa a GPU padrão do CUDA.",
+                stt.provider === "nemotron" ? "GPU do Nemotron" : "GPU do Whisper",
+                stt.provider === "nemotron"
+                  ? "Dispositivo CUDA usado pelo Nemotron local. Automática usa a GPU padrão do CUDA."
+                  : "Dispositivo CUDA usado pelo Whisper local. Automática usa a GPU padrão do CUDA.",
                 settingsSelect({
                   key: "stt-gpu-select",
-                  options: whisperGpu.options,
-                  value: whisperGpu.value,
-                  onChange: (event: any) => patchStt({ whisperGpu: gpuValue(event) }),
-                  label: "GPU do Whisper",
+                  options: (stt.provider === "nemotron" ? nemotronGpu : whisperGpu).options,
+                  value: (stt.provider === "nemotron" ? nemotronGpu : whisperGpu).value,
+                  onChange: (event: any) => patchStt(stt.provider === "nemotron"
+                    ? { nemotronGpu: gpuValue(event) }
+                    : { whisperGpu: gpuValue(event) }),
+                  label: stt.provider === "nemotron" ? "GPU do Nemotron" : "GPU do Whisper",
                   w: 280,
                 }),
               ),
@@ -378,15 +383,18 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
         row(
           "stt-language",
           "Language",
-          stt.provider === "nemotron" ? "Automatically detected language." : "ISO 639-1 code, or auto-detect.",
+          stt.provider === "nemotron"
+            ? "Language prompt for Nemotron; automatic detection is the default."
+            : "ISO 639-1 code, or auto-detect.",
           settingsSelect({
             key: "stt-language-select",
-            options: languageOptions,
-            value: stt.provider === "nemotron" ? "" : stt.language,
-            disabled: stt.provider === "nemotron",
-            onChange: (event: any) => patchStt({ language: event.value }),
+            options: stt.provider === "nemotron" ? NEMOTRON_LANGUAGE_OPTIONS : languageOptions,
+            value: stt.provider === "nemotron" ? stt.nemotronLanguage : stt.language,
+            onChange: (event: any) => patchStt(stt.provider === "nemotron"
+              ? { nemotronLanguage: event.value }
+              : { language: event.value }),
             label: "Language",
-            w: 220,
+            w: stt.provider === "nemotron" ? 280 : 220,
           }),
         ),
         textRow(

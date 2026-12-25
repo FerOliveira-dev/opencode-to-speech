@@ -42,7 +42,7 @@ function fixture(provider) {
   } }
   const page = createSettingsPage(ctx, rt)
   const render = () => page.render({ Memo: (_key, _version, build) => build() })
-  return { tree: render(), changes, render }
+  return { tree: render(), changes, render, rt }
 }
 
 function walk(node, visit) {
@@ -129,22 +129,29 @@ for (const provider of ["whisper", "nemotron", "openrouter", "groq", "local"]) {
   })
 }
 
-test("Nemotron keeps the language selector visible, disabled and locked to automatic detection", () => {
+test("Nemotron language selector offers model languages and defaults to automatic detection", () => {
   for (const provider of ["whisper", "nemotron", "openrouter", "groq", "local"]) {
-    const { tree } = fixture(provider)
+    const page = fixture(provider)
+    const { tree } = page
     let language
     walk(tree, node => { if (node.props.key === "stt-language-select") language = node })
     assert.ok(language, provider)
     if (provider === "nemotron") {
-      assert.equal(language.props.disabled, true)
-      assert.equal(language.props.value, "")
+      assert.notEqual(language.props.disabled, true)
+      assert.equal(language.props.value, "auto")
+      assert.equal(language.props.options[0].value, "auto")
+      assert.equal(language.props.options[0].label, "Automático")
+      assert.ok(language.props.options.some(option => option.value === "pt-BR"))
+      language.props.onChange({ value: "pt-BR" })
+      assert.equal(page.rt.settings.stt.nemotronLanguage, "pt-BR")
     } else {
-      assert.equal(language.props.disabled, false)
+      assert.notEqual(language.props.disabled, true)
       assert.notEqual(language.props.value, undefined)
     }
   }
   const source = readFileSync("tools/nemotron-local/dictate.py", "utf8")
-  assert.match(source, /stream\.set_option\("language", "auto"\)/)
+  assert.match(source, /language = sys\.argv\[2\] if len\(sys\.argv\) > 2 else "auto"/)
+  assert.match(source, /configure_stream\(stream, language\)/)
 })
 
 test("changing the provider replaces the install control instead of listing both models", () => {

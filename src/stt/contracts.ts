@@ -4,6 +4,7 @@ export type DictationTransport = "streaming" | "recorded-audio"
 export interface CaptureRuntime {
   program: string
   args: string[]
+  env?: Record<string, string>
   resident?: boolean
   revision?: string
 }

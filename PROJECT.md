@@ -17,7 +17,7 @@ the original authorship or third-party licensing obligations.
 - Uses one shared FIFO for manual and automatic reading across open sessions, with dictation hold.
 - Adds a native header toggle for automatic reading and a configurable shortcut.
 - Adds plugin volume control from 0 to 100 percent.
-- Integrates local Whisper and recoverable long dictation with audio checkpoints.
+- Integrates local Whisper and Nemotron streaming dictation plus recoverable long dictation with audio checkpoints.
 
 ## Runtime and interfaces
 
@@ -28,7 +28,17 @@ the original authorship or third-party licensing obligations.
 - `src/stt/whisper/` manages local Whisper dictation; `src/stt/registry.ts`
   selects engines and `src/stt/remote/` handles the optional transcription servers.
 - `src/stt/nemotron/` and `tools/nemotron-local/` keep one continuous
-  microphone stream in a resident Python worker for Nemotron dictation.
+  microphone stream in a resident Python worker for Nemotron dictation. On
+  Linux x64 and Apple Silicon the worker loads NVIDIA's pinned official
+  `nvidia/nemotron-3.5-asr-streaming-0.6b` checkpoint through Transformers
+  and PyTorch, using CUDA on Linux and MPS/CPU on Apple Silicon. It uses the
+  checkpoint's cache-aware streaming processor and encoder/decoder caches;
+  Linux setup validates that model weights and inference are actually on CUDA.
+  Both backends publish streaming drafts, then rerun the captured utterance
+  through the same official checkpoint in offline mode at stop so its native
+  punctuation and capitalization are used in the final transcript.
+  `src/stt/nemotron/runtime.ts` forwards the selected GPU and NVIDIA library
+  path to the worker.
 - `src/gui-ps/` builds the native desktop entry `gui/init.js`; shared reading
   and recording helpers remain in `src/gui/`.
 - Native macOS reading uses `tools/libra-local/play-stream.py`, a desktop-supervised
@@ -72,7 +82,7 @@ actual upstream source, not an additional synthesis engine.
 
 Run `npm run typecheck`, `npm test`, `node tests/smoke.mjs` and
 `npm run build:gui` from a checkout.
-The automated Libra worker tests use synthetic audio and controlled processes;
+The automated Libra, Whisper and Nemotron tests use synthetic audio and controlled processes;
 they do not prove real GPU inference. See [tests/README.md](tests/README.md) for
 hardware, installer and integrated desktop validation, including known limitations.
 
@@ -85,5 +95,7 @@ and [source/data attribution](tools/tts-normalize/README.md), including Tatoeba 
 Downloaded models, Python packages and native runtimes retain their own licenses;
 the plugin's MIT license does not relicense those assets.
 The Whisper installer preserves the pinned upstream runtime license and, for CUDA,
-the license included in the runtime archive. Check each model/runtime distribution's
-terms before redistributing it.
+the license included in the runtime archive. The Nemotron runtime uses NVIDIA's
+official checkpoint and the OpenMDW-1.1 license, with PyTorch and Transformers;
+the model provenance is recorded in `tools/nemotron-local/NOTICE.md`.
+Check each model/runtime distribution's terms before redistributing it.

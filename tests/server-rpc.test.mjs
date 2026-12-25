@@ -86,6 +86,7 @@ test("settings RPC masks keys, preserves masked values, clears keys and stops en
         localBaseUrl: "http://localhost:8000", localModel: "local-model", localApiKey: "",
         openrouterApiKey: "sk-or-secret-1234", groqApiKey: "gsk-secret-5678",
         hasOpenrouterKey: false, hasGroqKey: false, language: "pt", prompt: "", temperature: 0.2,
+        nemotronLanguage: "auto",
       },
       tts: {
         engine: "libra", voice: "nina", rate: 1, volume: 90, autoSpeak: true,
@@ -138,7 +139,10 @@ test("listGpus exposes detected devices and settings advertise separate GPU sele
   assert.ok(state.contract.methods.listGpus.output.properties.gpus)
   assert.deepEqual(await handlers.listGpus({}), { gpus })
   assert.ok(state.contract.methods.getSettings.output.properties.stt.properties.whisperGpu)
+  assert.ok(state.contract.methods.getSettings.output.properties.stt.properties.nemotronGpu)
+  assert.ok(state.contract.methods.getSettings.output.properties.stt.properties.nemotronLanguage)
   assert.ok(state.contract.methods.getSettings.output.properties.tts.properties.libraGpu)
+  assert.ok(state.contract.methods.captureRuntime.output.properties.env)
 })
 
 test("changing the Whisper GPU stops its worker and warms the new GPU selections", async () => {
@@ -237,7 +241,7 @@ test("capture, playback, setup and installation RPCs delegate to local managers"
   const playback = await handlers.playbackRuntime({})
   assert.equal(playback.platform, process.platform)
   assert.match(playback.program, /libra-tts/)
-  assert.match(playback.script, /play-stream\.py$/)
+  assert.match(playback.script, new RegExp(process.platform === "linux" ? "play-linux\\.py$" : "play-stream\\.py$"))
   assert.deepEqual(await handlers.localSetupStatus({}), { supported: true, libraReady: false, whisperReady: false, nemotronReady: true })
   assert.deepEqual(await handlers.localModelInstallStatus({}), { marker: "snapshot" })
   assert.deepEqual(await handlers.localModelInstall({ component: "libra" }, call()), { started: "libra" })

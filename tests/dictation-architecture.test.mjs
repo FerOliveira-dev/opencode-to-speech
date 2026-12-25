@@ -26,7 +26,7 @@ test("Nemotron feeds a single recognition stream directly from the continuous mi
   assert.match(worker, /with Microphone\(stopped\) as microphone/)
   const runtime = readFileSync("src/stt/nemotron/runtime.ts", "utf8")
   assert.doesNotMatch(runtime, /capture\.program|swift|xcrun/)
-  assert.match(runtime, /args: \[script, model\]/)
+  assert.match(runtime, /args: nemotronArgs\(script, model, settings\?\.nemotronLanguage\)/)
 })
 
 test("capture registry rejects unsupported engines before preparing native capture", async () => {
@@ -59,6 +59,28 @@ test("recorded audio retries without duplicate insertion or stream worker", asyn
   assert.equal(record.state.phase, "idle")
   assert.equal(chat, "Texto existente Fala reconhecida.")
   assert.deepEqual(calls, ["transcribe", "transcribe", "insert"])
+  record.dispose()
+})
+
+test("recorded dictation holds read-aloud while the host is opening microphone capture", async () => {
+  const prepared = await prepareCommonJs({ entryPoints: ["src/gui-ps/dictation/transports/recorded-audio.ts"],
+    external: ["@opencode/plugin", "@opencode/ui"] })
+  const calls = []
+  let resolveCapture
+  const rt = { settings: { enabled: true }, refresh() {}, hold: (held) => calls.push(["hold", held]), toastError() {},
+    rpc: async () => ({ text: "fala" }),
+    S: { Sessions: { Routed: () => ({ id: "original" }) }, Tabs: { List: () => [] },
+      Audio: { StartCaptureAsync: () => new Promise((resolve) => { resolveCapture = resolve }) },
+      Composer: { Active: () => true, Focus() {}, Text: () => "", InsertText() {} },
+    } }
+  const module = prepared.run({ require: () => ({}), AbortController, task: { spawn() {}, wait: async () => {} } })
+  const record = module.createRecordedAudio(rt)
+  const starting = record.toggle()
+  assert.deepEqual(calls, [["hold", true]])
+  resolveCapture({ Cancel() {}, Level: { Connect() {} }, StopAsync: async () => new Uint8Array([1]) })
+  await starting
+  record.discard()
+  assert.deepEqual(calls, [["hold", true], ["hold", false]])
   record.dispose()
 })
 

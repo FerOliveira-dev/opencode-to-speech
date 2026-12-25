@@ -76,17 +76,21 @@ printf 'Validation files and logs: %s\n' "$CHECK_ROOT"
 ```
 
 For Nemotron on Apple Silicon or Linux x64, use `--stt nemotron` instead. The setup
-uses Python/sounddevice on both systems, without Swift or Xcode. Linux needs the
-system PortAudio library (`libportaudio2` on Ubuntu). Setup installs Libra plus
-Nemotron, not Whisper. It verifies the official int8 archive mirrored in `voice-models-v1`,
-then transcribes bundled French sample audio using the same model loader and
-stream options as dictation, without opening the microphone. The validation
-checks a nonempty transcript, not an accuracy threshold. Repeating the command
-compares existing model files with the verified archive and preserves modified
-files on failure. The selected default is isolated in `$CHECK_ROOT/models/stt.json`.
-Live microphone capture, permissions and native composer delivery still require
-manual testing in OpenCode on both platforms; a successful offline smoke test does not prove
-that integration.
+uses Python/sounddevice on both systems, without Swift or Xcode, and downloads
+NVIDIA's pinned official checkpoint from the component's pinned GitHub Release,
+then runs PyTorch/Transformers offline validation. Linux needs a compatible NVIDIA
+driver and the system PortAudio library (`libportaudio2` on Ubuntu); it validates
+actual CUDA inference. Apple Silicon uses MPS when available, otherwise CPU.
+Setup installs Libra plus Nemotron, not Whisper. It transcribes bundled French
+sample audio using the same model loader and stream options as dictation, without
+opening the microphone. Linux records the validated CUDA runtime and model
+identity in `nemotron/capture.json`. The validation checks a nonempty transcript
+and CUDA inference, not an accuracy threshold. Repeating the command verifies
+existing model files against pinned sizes and SHA-256 values and preserves
+modified files on failure. The selected default is isolated in
+`$CHECK_ROOT/models/stt.json`. Live microphone capture, permissions and native
+composer delivery still require manual testing in OpenCode on both platforms; a
+successful offline smoke test does not prove that integration.
 
 Continuous microphone/recognition tests use controlled audio callbacks and need
 no audio hardware or third-party capture packages:

@@ -1,15 +1,50 @@
 {
-  "release": "voice-models-v1",
   "component": "nemotron",
-  "model": "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11",
-  "asset": "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11.tar.bz2",
-  "bytes": 475273363,
-  "sha256": "a81909a1780d84cff16d73c15e13e67d9d81d8839faf14870d507d8499f7a61a",
-  "download_url": "https://github.com/FerOliveira-dev/opencode-to-speech/releases/download/voice-models-v1/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11.tar.bz2",
-  "source_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11.tar.bz2",
-  "original_model": "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b",
+  "model": "nemotron-3.5-asr-streaming-0.6b",
+  "repository": "nvidia/nemotron-3.5-asr-streaming-0.6b",
+  "revision": "ea30d66debe3740a08b573244286791d423d6b3e",
+  "source_url": "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b",
+  "distribution_release": "https://github.com/FerOliveira-dev/opencode-to-speech/releases/tag/nemotron-model-v1",
   "license": "OpenMDW-1.1",
   "license_asset": "LICENSE-OpenMDW-1.1.txt",
   "notice_asset": "NOTICE.md",
-  "runtime": "sherpa-onnx==2.0.4"
+  "runtime": "transformers==5.27.1 (torch==2.9.1)",
+  "files": {
+    "config.json": {
+      "sha256": "62d186fd91f518e00e7867500f1f5819225e8ee95ea3e21b546514bf2048e845",
+      "bytes": 1376
+    },
+    "generation_config.json": {
+      "sha256": "993e5d4cb74a6fe9d6e7084a76b3313c1446740679be4676570c23b664fdc07e",
+      "bytes": 193
+    },
+    "processor_config.json": {
+      "sha256": "ec47870f1091ea4f25539208387b45b902c92d0e3f997a30061ef88f73437ab0",
+      "bytes": 2519
+    },
+    "tokenizer.json": {
+      "sha256": "3f3d481deb073b64c2082e8c7860d487a3a62774bf4e9e4faac83007e181f246",
+      "bytes": 752051
+    },
+    "tokenizer_config.json": {
+      "sha256": "5c641c5b3f50702a60082690d27c1ce7fcb5a92c4a624793bcae0f21eda3d6e0",
+      "bytes": 881
+    },
+    "model.safetensors": {
+      "sha256": "9eebdd6590289cb3030f310858f3df93256600a800a3e8200c5993d5f967e174",
+      "bytes": 2552062944,
+      "release_parts": [
+        {
+          "asset": "nemotron-model-000.part",
+          "sha256": "8a6b15a246936af4a821ba4b75be86721908905820afd9b5a6b4bda626d1ba1f",
+          "bytes": 1500000000
+        },
+        {
+          "asset": "nemotron-model-001.part",
+          "sha256": "6879ec460b31fdc03918b72e7f03f4fbf181285c4971b6b014f3a21c7402438e",
+          "bytes": 1052062944
+        }
+      ]
+    }
+  }
 }

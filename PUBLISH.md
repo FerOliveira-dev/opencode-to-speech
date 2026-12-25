@@ -40,10 +40,11 @@ fluxo atual. Não remova essa proteção apenas para seguir instruções antigas
 
 ## Modelos, runtimes e licenças
 
-O plugin não embute os pesos do Libra ou do Whisper. Os modelos são distribuídos
-separadamente na release versionada indicada pelo instalador. Mudanças nesses
-assets exigem atualização coerente de versões, tamanhos e checksums, além de
-validação da instalação limpa e da reutilização de downloads.
+O plugin não embute os pesos de modelos. Libra, Whisper e Nemotron são
+distribuídos em releases separadas e fixadas no GitHub, indicadas pelo
+instalador. Mudanças nesses assets exigem atualização coerente de versões,
+tamanhos e checksums, além de validação da instalação limpa e da reutilização
+de downloads.
 
 Preserve as licenças de cada runtime e modelo; a licença MIT do plugin não cobre
 automaticamente esses arquivos. Veja [PROJECT.md](PROJECT.md#licensing).

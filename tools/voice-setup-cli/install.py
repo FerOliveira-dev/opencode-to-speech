@@ -16,7 +16,6 @@ import socket
 import ssl
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 import urllib.request
@@ -26,21 +25,48 @@ import zipfile
 from pathlib import Path
 
 LIBRA_REVISION = "2642632179db91866041ba1a90d0988705217a09"
-MODEL_RELEASE_TAG = "voice-models-v1"
-MODEL_RELEASE_URL = f"https://github.com/FerOliveira-dev/opencode-to-speech/releases/download/{MODEL_RELEASE_TAG}"
-MODEL_MANIFEST_SHA256 = "b5ed122af1fef34bdec9e9151ed400ff61c7fe8e55e1f386285f64b7fb03f95b"
-MODEL_MANIFEST_URL = f"{MODEL_RELEASE_URL}/manifest.json?sha256={MODEL_MANIFEST_SHA256}"
+LIBRA_RELEASE_TAG = "libra-model-v1"
+LIBRA_RELEASE_URL = f"https://github.com/FerOliveira-dev/opencode-to-speech/releases/download/{LIBRA_RELEASE_TAG}"
+LIBRA_MANIFEST_SHA256 = "82b1a69ff893c21d0d4157ad3096e0981083df8d7a80b6e7b1793bf8e477cf01"
+WHISPER_RELEASE_TAG = "whisper-model-v1"
+WHISPER_RELEASE_URL = f"https://github.com/FerOliveira-dev/opencode-to-speech/releases/download/{WHISPER_RELEASE_TAG}"
+WHISPER_MANIFEST_SHA256 = "a026451a6c3b97d6fd761bb85574dfd86543e559cdf02ab54cc11b7dcfdc2820"
+MODEL_RELEASES = {
+    "libra": (LIBRA_RELEASE_TAG, LIBRA_RELEASE_URL, LIBRA_MANIFEST_SHA256),
+    "whisper": (WHISPER_RELEASE_TAG, WHISPER_RELEASE_URL, WHISPER_MANIFEST_SHA256),
+}
 MODEL_MANIFEST_MAX_BYTES = 64 * 1024
 LIBRA_SOURCE_FILES = ("__init__.py", "api.py", "config.py", "frontend.py", "prompt.py")
 LIBRA_MODEL_FILES = ("config.json", "tokenizer.json", "model.safetensors", "codec.safetensors",
                      "frontend/en_lexicon.tsv", "frontend/en_acronyms.txt", "frontend/zh_rare_tokens.json")
 WHISPER_MODEL_FILE = "ggml-large-v3-turbo-q5_0.bin"
-NEMOTRON_MODEL = "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11"
-NEMOTRON_ARCHIVE = NEMOTRON_MODEL + ".tar.bz2"
-NEMOTRON_SHA256 = "a81909a1780d84cff16d73c15e13e67d9d81d8839faf14870d507d8499f7a61a"
-NEMOTRON_BYTES = 475273363
-NEMOTRON_FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
-SHERPA_ONNX_VERSION = "2.0.4"
+NEMOTRON_MODEL = "nemotron-3.5-asr-streaming-0.6b"
+NEMOTRON_REPOSITORY = "nvidia/nemotron-3.5-asr-streaming-0.6b"
+NEMOTRON_REVISION = "ea30d66debe3740a08b573244286791d423d6b3e"
+NEMOTRON_RELEASE_TAG = "nemotron-model-v1"
+NEMOTRON_RELEASE_URL = (
+    f"https://github.com/FerOliveira-dev/opencode-to-speech/releases/download/"
+    f"{NEMOTRON_RELEASE_TAG}"
+)
+NEMOTRON_ASSETS = {
+    "config.json": ("62d186fd91f518e00e7867500f1f5819225e8ee95ea3e21b546514bf2048e845", 1376),
+    "generation_config.json": ("993e5d4cb74a6fe9d6e7084a76b3313c1446740679be4676570c23b664fdc07e", 193),
+    "processor_config.json": ("ec47870f1091ea4f25539208387b45b902c92d0e3f997a30061ef88f73437ab0", 2519),
+    "tokenizer.json": ("3f3d481deb073b64c2082e8c7860d487a3a62774bf4e9e4faac83007e181f246", 752051),
+    "tokenizer_config.json": ("5c641c5b3f50702a60082690d27c1ce7fcb5a92c4a624793bcae0f21eda3d6e0", 881),
+    "model.safetensors": ("9eebdd6590289cb3030f310858f3df93256600a800a3e8200c5993d5f967e174", 2552062944),
+}
+NEMOTRON_MODEL_PARTS = (
+    ("nemotron-model-000.part", "8a6b15a246936af4a821ba4b75be86721908905820afd9b5a6b4bda626d1ba1f", 1500000000),
+    ("nemotron-model-001.part", "6879ec460b31fdc03918b72e7f03f4fbf181285c4971b6b014f3a21c7402438e", 1052062944),
+)
+NEMOTRON_FILES = tuple(NEMOTRON_ASSETS)
+NEMOTRON_TORCH_VERSION = "2.9.1"
+NEMOTRON_TRANSFORMERS_VERSION = "5.27.1"
+NEMOTRON_TORCH_CUDA_INDEX = "https://download.pytorch.org/whl/cu128"
+NEMOTRON_LEGACY_NOTICE_SHA256 = "fe71c21392e4cc9ea3a78e19ddfd3474f9c29cad51b8a09797e1652e0cc485d3"
+NEMOTRON_TOKENIZERS_VERSION = "0.23.3"
+NEMOTRON_SOXR_VERSION = "0.5.0.post1"
 SOUNDDEVICE_VERSION = "0.5.6"
 WHISPER_RUNTIME_VERSION = "0.0.12"
 WHISPER_RUNTIME_URL = f"https://github.com/OpenWhispr/whisper.cpp/releases/download/{WHISPER_RUNTIME_VERSION}"
@@ -85,18 +111,23 @@ def validate_libra_source(source, backend):
         raise ValueError("Código Libra incompleto; arquivos ausentes ou vazios: " + ", ".join(missing) + ". Os arquivos existentes foram preservados.")
 
 
-def load_model_manifest():
-    with urllib.request.urlopen(MODEL_MANIFEST_URL, timeout=30, context=tls_context()) as response:
+def load_model_manifest(component):
+    try:
+        release_tag, release_url, manifest_digest = MODEL_RELEASES[component]
+    except KeyError as error:
+        raise ValueError("Componente de modelo inválido.") from error
+    manifest_url = f"{release_url}/manifest.json?sha256={manifest_digest}"
+    with urllib.request.urlopen(manifest_url, timeout=30, context=tls_context()) as response:
         data = response.read(MODEL_MANIFEST_MAX_BYTES + 1)
     if len(data) > MODEL_MANIFEST_MAX_BYTES:
         raise ValueError("Manifesto de modelos excedeu o tamanho permitido.")
-    if hashlib.sha256(data).hexdigest() != MODEL_MANIFEST_SHA256:
-        raise ValueError("Manifesto de modelos não corresponde à versão fixada no instalador.")
+    if hashlib.sha256(data).hexdigest() != manifest_digest:
+        raise ValueError(f"Manifesto {component} não corresponde à versão fixada no instalador.")
     try:
         manifest = json.loads(data)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError("Manifesto de modelos inválido.") from error
-    if not isinstance(manifest, dict) or manifest.get("release") != MODEL_RELEASE_TAG or not isinstance(manifest.get("assets"), list):
+    if not isinstance(manifest, dict) or manifest.get("release") != release_tag or not isinstance(manifest.get("assets"), list):
         raise ValueError("Manifesto de modelos inválido ou de outra release.")
     return manifest
 
@@ -104,7 +135,8 @@ def load_model_manifest():
 def download_model_assets(component, destination, names):
     if component not in ("libra", "whisper"):
         raise ValueError("Componente de modelo inválido.")
-    manifest = load_model_manifest()
+    _, release_url, _ = MODEL_RELEASES[component]
+    manifest = load_model_manifest(component)
     prefix = component
     entries = {}
     for asset in manifest["assets"]:
@@ -123,7 +155,7 @@ def download_model_assets(component, destination, names):
         asset_name = asset.get("asset")
         digest = asset.get("sha256")
         size = asset.get("bytes")
-        expected_url = f"{MODEL_RELEASE_URL}/{asset_name}" if isinstance(asset_name, str) else ""
+        expected_url = f"{release_url}/{asset_name}" if isinstance(asset_name, str) else ""
         if (not asset_name or Path(asset_name).name != asset_name or not re.fullmatch(r"[A-Za-z0-9._-]+", asset_name)
                 or asset_name != Path(name).name or asset.get("download_url") != expected_url
                 or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
@@ -155,12 +187,14 @@ def report(message):
     print(message, flush=True)
 
 
-def run(command):
+def run(command, extra_env=None):
     # Do not forward shell environment credentials to installers.
     environment = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LANG", "XDG_RUNTIME_DIR", *NETWORK_ENVIRONMENT) if key in os.environ}
     # pip uses PIP_CERT (or Requests' bundle overrides), not SSL_CERT_FILE.
     if environment.get("SSL_CERT_FILE") and not any(environment.get(key) for key in ("PIP_CERT", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")):
         environment["PIP_CERT"] = environment["SSL_CERT_FILE"]
+    if extra_env:
+        environment.update({key: value for key, value in extra_env.items() if value})
     subprocess.run(command, check=True, env=environment, stdout=sys.stderr, stderr=sys.stderr)
 
 
@@ -379,11 +413,29 @@ def whisper_request(port, path, body=None, boundary=None):
         connection.close()
 
 
+def nemotron_backend(system, machine):
+    if system == "Darwin" and machine == "arm64":
+        return "cpu"
+    if system == "Linux" and machine == "x86_64":
+        return "cuda"
+    raise ValueError("Nemotron suporta Mac Apple Silicon e Linux x64.")
+
+
+def cuda_library_path(venv):
+    libraries = []
+    for python in (venv / "lib").glob("python*"):
+        nvidia = python / "site-packages/nvidia"
+        if nvidia.is_dir():
+            libraries.extend(str(path) for path in nvidia.glob("*/lib") if path.is_dir())
+    return os.pathsep.join(sorted(set(libraries)))
+
+
 def check_nemotron_platform():
-    target = (platform.system(), platform.machine())
-    if target not in (("Darwin", "arm64"), ("Linux", "x86_64")):
-        raise ValueError("Nemotron suporta Mac Apple Silicon e Linux x64.")
-    if target[0] == "Linux":
+    system, machine = platform.system(), platform.machine()
+    backend = nemotron_backend(system, machine)
+    if backend == "cuda":
+        if sys.version_info[:2] != (3, 12):
+            raise ValueError("O runtime CUDA do Nemotron usa Python 3.12. Execute o setup pelo script oficial (./setup.sh) para usar o Python fixado.")
         library = ctypes.util.find_library("portaudio")
         try:
             if not library:
@@ -393,80 +445,128 @@ def check_nemotron_platform():
             raise ValueError("PortAudio ausente ou incompatível. Instale a biblioteca de áudio do sistema (libportaudio2 no Ubuntu) e tente novamente. O setup não instala pacotes do sistema.") from error
 
 
-def install_nemotron_model(archive, root):
-    """Stage only regular files under the expected root; never overwrite a model."""
+def install_nemotron_model(root):
+    """Install the unchanged official checkpoint from the project's pinned release."""
     root.mkdir(parents=True, exist_ok=True)
     target = root / NEMOTRON_MODEL
-    with tempfile.TemporaryDirectory(prefix=".nemotron-", dir=root) as temporary:
-        stage = Path(temporary)
-        seen = set()
-        total = 0
-        # Stream the bzip archive once, rather than decompressing it for each file.
-        with tarfile.open(archive, mode="r|bz2") as package:
-            for member in package:
-                path = Path(member.name)
-                if (path.is_absolute() or ".." in path.parts or not path.parts
-                        or path.parts[0] != NEMOTRON_MODEL or member.name in seen
-                        or not (member.isdir() or member.isfile())):
-                    raise ValueError("Conteúdo inesperado no pacote Nemotron.")
-                seen.add(member.name)
-                total += member.size
-                if len(seen) > 128 or member.size < 0 or total > 1024 * 1024 * 1024:
-                    raise ValueError("Pacote Nemotron excedeu os limites permitidos.")
-                output = stage / path
-                if member.isdir():
-                    output.mkdir(parents=True, exist_ok=True)
-                else:
-                    output.parent.mkdir(parents=True, exist_ok=True)
-                    with package.extractfile(member) as source, output.open("xb") as destination:
-                        shutil.copyfileobj(source, destination)
-        model = stage / NEMOTRON_MODEL
-        required = (*NEMOTRON_FILES, "test_wavs/fr.wav", "README.md")
-        if missing_files(model, required):
-            raise ValueError("Pacote Nemotron incompleto; instalação existente preservada.")
-        if target.exists():
-            for name in required:
-                existing = target / name
-                expected = model / name
-                if not existing.is_file() or existing.is_symlink():
-                    raise ValueError("Modelo Nemotron existente incompleto; foi preservado.")
-                with existing.open("rb") as left, expected.open("rb") as right:
-                    if hashlib.file_digest(left, "sha256").digest() != hashlib.file_digest(right, "sha256").digest():
-                        raise ValueError("Modelo Nemotron existente modificado; foi preservado.")
-            report("Reutilizando modelo Nemotron verificado.")
+    target.mkdir(parents=True, exist_ok=True)
+    for name in NEMOTRON_FILES:
+        if name == "model.safetensors":
+            continue
+        digest, size = NEMOTRON_ASSETS[name]
+        verified_download(f"{NEMOTRON_RELEASE_URL}/{name}", target / name, digest, size)
+
+    model_path = target / "model.safetensors"
+    model_digest, model_size = NEMOTRON_ASSETS["model.safetensors"]
+    if model_path.exists():
+        if not model_path.is_file() or model_path.is_symlink():
+            raise ValueError(
+                "Arquivo existente não corresponde ao modelo oficial: model.safetensors. "
+                "Preserve-o e revise antes de continuar.")
+        with model_path.open("rb") as existing:
+            valid = (model_path.stat().st_size == model_size
+                     and hashlib.file_digest(existing, "sha256").hexdigest() == model_digest)
+        if not valid:
+            raise ValueError(
+                "Arquivo existente não corresponde ao modelo oficial: model.safetensors. "
+                "Preserve-o e revise antes de continuar.")
+    else:
+        with tempfile.TemporaryDirectory(prefix="nemotron-parts-", dir=root) as temporary:
+            parts_dir = Path(temporary)
+            downloaded = []
+            for asset, digest, size in NEMOTRON_MODEL_PARTS:
+                part = parts_dir / asset
+                verified_download(f"{NEMOTRON_RELEASE_URL}/{asset}", part, digest, size)
+                downloaded.append(part)
+
+            fd, pending_name = tempfile.mkstemp(
+                prefix="model.safetensors.", suffix=".part", dir=target)
+            pending = Path(pending_name)
+            try:
+                with os.fdopen(fd, "wb") as combined:
+                    for part in downloaded:
+                        with part.open("rb") as source:
+                            shutil.copyfileobj(source, combined)
+                    combined.flush()
+                    os.fsync(combined.fileno())
+                with pending.open("rb") as combined:
+                    valid = (pending.stat().st_size == model_size
+                             and hashlib.file_digest(combined, "sha256").hexdigest() == model_digest)
+                if not valid:
+                    raise ValueError("As partes do Nemotron não formam o checkpoint oficial esperado.")
+                pending.replace(model_path)
+            finally:
+                pending.unlink(missing_ok=True)
+
+    notices = Path(__file__).resolve().parents[1] / "nemotron-local"
+    for name in ("LICENSE-OpenMDW-1.1.txt", "NOTICE.md"):
+        source = notices / name
+        existing = target / name
+        if existing.exists():
+            if not existing.is_file() or existing.is_symlink():
+                raise ValueError(f"Notice existente do Nemotron modificado; foi preservado: {name}")
+            current = existing.read_bytes()
+            if current != source.read_bytes():
+                if name != "NOTICE.md" or hashlib.sha256(current).hexdigest() != NEMOTRON_LEGACY_NOTICE_SHA256:
+                    raise ValueError(f"Notice existente do Nemotron modificado; foi preservado: {name}")
+                shutil.copyfile(source, existing)
         else:
-            notices = Path(__file__).resolve().parents[1] / "nemotron-local"
-            for name in ("LICENSE-OpenMDW-1.1.txt", "NOTICE.md"):
-                shutil.copyfile(notices / name, model / name)
-            model.rename(target)
+            shutil.copyfile(source, existing)
     return target
 
 
 def prepare_nemotron(base):
     check_nemotron_platform()
+    backend = nemotron_backend(platform.system(), platform.machine())
+    if backend == "cuda":
+        check_cuda()
     directory = base / "nemotron"
     directory.mkdir(parents=True, exist_ok=True)
-    archive = directory / NEMOTRON_ARCHIVE
-    verified_download(f"{MODEL_RELEASE_URL}/{NEMOTRON_ARCHIVE}", archive, NEMOTRON_SHA256, NEMOTRON_BYTES)
-    model = install_nemotron_model(archive, directory)
+    model = install_nemotron_model(directory)
     python = directory / ".venv/bin/python"
     if not python.exists():
         if (directory / ".venv").exists():
             raise ValueError("Ambiente Nemotron incompleto; foi preservado.")
         run([sys.executable, "-m", "venv", str(directory / ".venv")])
-    report("Instalando runtime Nemotron isolado (sherpa-onnx/CPU).")
-    run([str(python), "-m", "pip", "install", f"sherpa-onnx=={SHERPA_ONNX_VERSION}",
-         f"sounddevice=={SOUNDDEVICE_VERSION}", "numpy>=1.24"])
+    if backend == "cuda":
+        report("Instalando PyTorch 2.9.1 / CUDA 12.8 no runtime isolado do Nemotron (download adicional de vários GB).")
+        run([str(python), "-m", "pip", "install", f"torch=={NEMOTRON_TORCH_VERSION}",
+             "--index-url", NEMOTRON_TORCH_CUDA_INDEX])
+        run([str(python), "-c",
+             "import torch; assert torch.cuda.is_available(), "
+             "'PyTorch não inicializou CUDA; confira driver/GPU'"])
+    else:
+        report("Instalando PyTorch no runtime isolado do Nemotron.")
+        run([str(python), "-m", "pip", "install", f"torch=={NEMOTRON_TORCH_VERSION}"])
+    report("Instalando Transformers e dependências do checkpoint oficial.")
+    run([str(python), "-m", "pip", "install",
+         f"transformers=={NEMOTRON_TRANSFORMERS_VERSION}",
+         f"tokenizers=={NEMOTRON_TOKENIZERS_VERSION}",
+         "safetensors>=0.4",
+         f"sounddevice=={SOUNDDEVICE_VERSION}", "numpy>=1.24",
+         f"soxr=={NEMOTRON_SOXR_VERSION}"])
     # Importing validates the audio dependency without opening the microphone.
     try:
         run([str(python), "-c", "import sounddevice"])
     except subprocess.CalledProcessError as error:
         raise ValueError("O runtime de áudio não inicializou. Verifique o serviço de áudio da sessão; o erro completo está em Detalhes.") from error
-    report("Validando carregamento e transcrição Nemotron offline, sem acessar o microfone.")
+    report("Validando carregamento e transcrição Nemotron oficial offline, sem acessar o microfone.")
     validate = Path(__file__).resolve().parents[1] / "nemotron-local/validate.py"
-    run([str(python), str(validate), str(model)])
+    libraries = cuda_library_path(directory / ".venv") if backend == "cuda" else ""
+    run([str(python), str(validate), str(model)],
+        extra_env={"LD_LIBRARY_PATH": libraries} if libraries else None)
     pending = directory / "capture.json.tmp"
-    pending.write_text(json.dumps({"backend": "sounddevice", "version": SOUNDDEVICE_VERSION, "streaming": True}) + "\n")
+    pending.write_text(json.dumps({
+        "backend": "sounddevice",
+        "version": SOUNDDEVICE_VERSION,
+        "streaming": True,
+        "cuda": backend == "cuda",
+        "runtime": "transformers",
+        "model": NEMOTRON_MODEL,
+        "revision": NEMOTRON_REVISION,
+        "torch": NEMOTRON_TORCH_VERSION,
+        "transformers": NEMOTRON_TRANSFORMERS_VERSION,
+    }) + "\n")
     pending.replace(directory / "capture.json")
 
 
@@ -489,6 +589,8 @@ def preflight(components, base):
         if "libra" in components:
             check_cuda()
         if "whisper" in components:
+            check_cuda()
+        if "nemotron" in components:
             check_cuda()
 
 

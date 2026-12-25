@@ -108,7 +108,7 @@ export function createStreaming(rt: Runtime, regular: any, adapter: any) {
       // Let the host supply initial stdin when it actually starts the child;
       // an immediate Write can run before the child's stdin is available.
       persistent = !!prepared.child
-      current = prepared.child || S.Process.Spawn({ program: runtime.program, args: runtime.args, stdin: "start\n", keepStdin: true })
+      current = prepared.child || S.Process.Spawn({ program: runtime.program, args: runtime.args, ...(runtime.env ? { env: runtime.env } : {}), stdin: "start\n", keepStdin: true })
       const completed = persistent ? new Promise((resolve) => { finishCapture = resolve }) : current.WaitAsync()
       if (persistent) endCapture = finishCapture
       if (persistent) void prepared.exit.then((exit) => finishCapture(exit))
@@ -182,16 +182,6 @@ export function createStreaming(rt: Runtime, regular: any, adapter: any) {
       const exit = await completed
       if (disposed || gen !== generation) return
       stopping = true
-      if (persistent) {
-        if (exit.code !== 0 || failure) throw new Error(failure || exit.error || "O capturador local encerrou com erro")
-        // The composer owns streaming text, including manual edits. Never
-        // retain a second transcript that can block the next recording.
-        text = ""
-        destination = ""
-        return
-      }
-      // A resident streaming capture stops without a final audio/transcript.
-       // Nonresident streaming requires a final transcript.
       if ((!persistent && !finalSeen) || exit.code !== 0) throw new Error(failure || exit.error ||
         `A captura terminou sem a transcrição final (saída ${exit.code ?? "desconhecida"}, ${received} eventos). ${diagnostics}`)
       if (failure) throw new Error(failure)
@@ -210,7 +200,7 @@ export function createStreaming(rt: Runtime, regular: any, adapter: any) {
         trace("delivery completed")
       } else if (target() !== destination) throw new Error("Volte à conversa original para recuperar a transcrição")
       status = submit ? "Ditado enviado" : "Transcrição pronta — envie ou finalize sem enviar"
-       if (submit) { text = ""; destination = "" }
+      if (submit) { text = ""; destination = "" }
     } catch (error) {
       if (disposed || gen !== generation) return
       status = "Falha — texto parcial mantido"
@@ -240,23 +230,6 @@ export function createStreaming(rt: Runtime, regular: any, adapter: any) {
         active = false; stopping = false; text = ""; destination = ""; failure = ""
         rt.hold(false); refresh()
       }
-      return
-    }
-    if (active && engine.resident && microphoneReady) {
-      if (target() !== destination) { rt.toastError("Volte à conversa original para finalizar o ditado"); return }
-      const owner = destination
-      const draft = String(S.Composer.Text() || "")
-      trace(`punctuation sending=${[".", ",", "?"].map((mark) => draft.split(mark).length - 1).join(",")}`)
-      releaseCapture()
-      if (!send || !draft.trim()) return
-      delivering = true
-      refresh()
-      try {
-        trace("sending current streaming draft")
-        await delivery.sendTranscript(draft, owner)
-        trace("delivery completed")
-      } catch (error) { rt.toastError(errorMessage(error)) }
-      finally { delivering = false; refresh() }
       return
     }
     if (!active) {
@@ -291,10 +264,10 @@ export function createStreaming(rt: Runtime, regular: any, adapter: any) {
   async function toggle(send = false) {
     if (disposed) return
     if (delivering) return
+    if (!active && destination && destination !== target()) { text = ""; destination = ""; failure = "" }
     if (!active && streaming) { text = ""; destination = ""; failure = "" }
     if (active || text && !failure) { await stop(send); return }
     if (!rt.settings.enabled || regular.active() || !target() || !S.Composer.Active()) return
-    if (destination && destination !== target()) { rt.toastError("Volte à conversa original para recuperar a transcrição"); return }
     if (text) {
       rt.toastError("A gravação anterior foi mantida. Copie a prévia ou descarte antes de iniciar outra.")
       return

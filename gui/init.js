@@ -46,6 +46,92 @@ var LIBRA_STYLE_OPTIONS = [
 var LIBRA_STYLES = LIBRA_STYLE_OPTIONS.map((option) => option.value);
 var LIBRA_VOICES = ["nina", "sofia", "aliya", "maya", "omar", "jon", "bob", "sam"];
 var LIBRA_LANGUAGES = ["pt", "auto", "en", "de", "fr", "es", "it", "ru", "ja", "ko", "zh", "hi", "pa", "ar", "id", "bn", "ur"];
+var NEMOTRON_LANGUAGE_OPTIONS = [
+  { value: "auto", label: "Autom\xE1tico" },
+  { value: "en-US", label: "Ingl\xEAs (Estados Unidos)" },
+  { value: "en-GB", label: "Ingl\xEAs (Reino Unido)" },
+  { value: "es-ES", label: "Espanhol (Espanha)" },
+  { value: "es-US", label: "Espanhol (Estados Unidos)" },
+  { value: "zh-CN", label: "Chin\xEAs (simplificado)" },
+  { value: "zh-TW", label: "Chin\xEAs (tradicional)" },
+  { value: "hi-IN", label: "Hindi" },
+  { value: "ar-AR", label: "\xC1rabe" },
+  { value: "fr-FR", label: "Franc\xEAs (Fran\xE7a)" },
+  { value: "fr-CA", label: "Franc\xEAs (Canad\xE1)" },
+  { value: "de-DE", label: "Alem\xE3o" },
+  { value: "ja-JP", label: "Japon\xEAs" },
+  { value: "ru-RU", label: "Russo" },
+  { value: "pt-BR", label: "Portugu\xEAs (Brasil)" },
+  { value: "pt-PT", label: "Portugu\xEAs (Portugal)" },
+  { value: "ko-KR", label: "Coreano" },
+  { value: "it-IT", label: "Italiano" },
+  { value: "nl-NL", label: "Holand\xEAs" },
+  { value: "pl-PL", label: "Polon\xEAs" },
+  { value: "tr-TR", label: "Turco" },
+  { value: "uk-UA", label: "Ucraniano" },
+  { value: "ro-RO", label: "Romeno" },
+  { value: "el-GR", label: "Grego" },
+  { value: "cs-CZ", label: "Tcheco" },
+  { value: "hu-HU", label: "H\xFAngaro" },
+  { value: "sv-SE", label: "Sueco" },
+  { value: "da-DK", label: "Dinamarqu\xEAs" },
+  { value: "fi-FI", label: "Finland\xEAs" },
+  { value: "no-NO", label: "Noruegu\xEAs" },
+  { value: "nb-NO", label: "Noruegu\xEAs Bokm\xE5l" },
+  { value: "nn-NO", label: "Noruegu\xEAs Nynorsk" },
+  { value: "sk-SK", label: "Eslovaco" },
+  { value: "hr-HR", label: "Croata" },
+  { value: "bg-BG", label: "B\xFAlgaro" },
+  { value: "lt-LT", label: "Lituano" },
+  { value: "et-EE", label: "Estoniano" },
+  { value: "lv-LV", label: "Let\xE3o" },
+  { value: "sl-SI", label: "Esloveno" },
+  { value: "th-TH", label: "Tailand\xEAs" },
+  { value: "vi-VN", label: "Vietnamita" },
+  { value: "id-ID", label: "Indon\xE9sio" },
+  { value: "ms-MY", label: "Malaio" },
+  { value: "bn-IN", label: "Bengali" },
+  { value: "ur-PK", label: "Urdu" },
+  { value: "fa-IR", label: "Persa" },
+  { value: "ta-IN", label: "T\xE2mil" },
+  { value: "te-IN", label: "Telugu" },
+  { value: "mr-IN", label: "Marata" },
+  { value: "gu-IN", label: "Guzerate" },
+  { value: "kn-IN", label: "Canar\xEAs" },
+  { value: "ml-IN", label: "Malaiala" },
+  { value: "si-LK", label: "Cingal\xEAs" },
+  { value: "ne-NP", label: "Nepal\xEAs" },
+  { value: "km-KH", label: "Khmer" },
+  { value: "sw-KE", label: "Sua\xEDli" },
+  { value: "am-ET", label: "Am\xE1rico" },
+  { value: "ha-NG", label: "Hau\xE7\xE1" },
+  { value: "zu-ZA", label: "Zulu" },
+  { value: "yo-NG", label: "Iorub\xE1" },
+  { value: "ig-NG", label: "Igbo" },
+  { value: "af-ZA", label: "Afric\xE2ner" },
+  { value: "rw-RW", label: "Quiniaruanda" },
+  { value: "so-SO", label: "Somali" },
+  { value: "ny-MW", label: "Nianja" },
+  { value: "ln-CD", label: "Lingala" },
+  { value: "or-KE", label: "Oromo" },
+  { value: "he-IL", label: "Hebraico" },
+  { value: "ku-TR", label: "Curdo" },
+  { value: "az-AZ", label: "Azerbaijano" },
+  { value: "ka-GE", label: "Georgiano" },
+  { value: "hy-AM", label: "Arm\xEAnio" },
+  { value: "uz-UZ", label: "Uzbeque" },
+  { value: "tg-TJ", label: "Tajique" },
+  { value: "ky-KG", label: "Quirguiz" },
+  { value: "qu-PE", label: "Qu\xEDchua" },
+  { value: "ay-BO", label: "Aimar\xE1" },
+  { value: "gn-PY", label: "Guarani" },
+  { value: "nah-MX", label: "N\xE1uatle" },
+  { value: "mi-NZ", label: "Maori" },
+  { value: "haw-US", label: "Havaiano" },
+  { value: "sm-WS", label: "Samoano" },
+  { value: "to-TO", label: "Tongan\xEAs" },
+  { value: "mt-MT", label: "Malt\xEAs" }
+];
 var DEFAULT_SETTINGS = {
   enabled: true,
   stt: {
@@ -62,7 +148,9 @@ var DEFAULT_SETTINGS = {
     language: "pt",
     prompt: "",
     temperature: 0,
-    whisperGpu: null
+    whisperGpu: null,
+    nemotronGpu: null,
+    nemotronLanguage: "auto"
   },
   tts: {
     engine: "libra",
@@ -108,7 +196,9 @@ function normalizeSettings(value) {
       language: pick("language", DEFAULT_SETTINGS.stt.language),
       prompt: pick("prompt", ""),
       temperature: pick("temperature", 0),
-      whisperGpu: gpu(stt.whisperGpu)
+      whisperGpu: gpu(stt.whisperGpu),
+      nemotronGpu: gpu(stt.nemotronGpu),
+      nemotronLanguage: NEMOTRON_LANGUAGE_OPTIONS.some((option) => option.value === stt.nemotronLanguage) ? stt.nemotronLanguage : DEFAULT_SETTINGS.stt.nemotronLanguage
     },
     tts: {
       engine: "libra",
@@ -460,12 +550,14 @@ function createRecordedAudio(rt) {
     state.target = key;
     state.error = "";
     state.pending = null;
+    rt.hold(true);
     rt.refresh();
     let handle = null;
     try {
       handle = await S.Audio.StartCaptureAsync({ format: "wav", sampleRate: 16e3, channels: 1, maxSeconds: 600 });
     } catch (error) {
       state.phase = "idle";
+      rt.hold(false);
       rt.toastError(`N\xE3o foi poss\xEDvel iniciar a grava\xE7\xE3o: ${errorMessage(error)}`);
       rt.refresh();
       return;
@@ -479,6 +571,7 @@ function createRecordedAudio(rt) {
     }
     if (!handle) {
       state.phase = "idle";
+      rt.hold(false);
       rt.toastError("N\xE3o foi poss\xEDvel acessar o microfone");
       rt.refresh();
       return;
@@ -501,7 +594,6 @@ function createRecordedAudio(rt) {
     state.startedAt = Date.now();
     state.level = 0;
     if (target() === key) S.Composer.Focus();
-    rt.hold(true);
     tick();
     rt.refresh();
     await task.wait();
@@ -766,7 +858,7 @@ function createStreaming(rt, regular, adapter) {
       if (disposed || gen !== generation) return;
       if (stopping) return;
       persistent = !!prepared.child;
-      current = prepared.child || S.Process.Spawn({ program: runtime.program, args: runtime.args, stdin: "start\n", keepStdin: true });
+      current = prepared.child || S.Process.Spawn({ program: runtime.program, args: runtime.args, ...runtime.env ? { env: runtime.env } : {}, stdin: "start\n", keepStdin: true });
       const completed = persistent ? new Promise((resolve) => {
         finishCapture = resolve;
       }) : current.WaitAsync();
@@ -849,12 +941,6 @@ function createStreaming(rt, regular, adapter) {
       const exit = await completed;
       if (disposed || gen !== generation) return;
       stopping = true;
-      if (persistent) {
-        if (exit.code !== 0 || failure) throw new Error(failure || exit.error || "O capturador local encerrou com erro");
-        text = "";
-        destination = "";
-        return;
-      }
       if (!persistent && !finalSeen || exit.code !== 0) throw new Error(failure || exit.error || `A captura terminou sem a transcri\xE7\xE3o final (sa\xEDda ${exit.code ?? "desconhecida"}, ${received} eventos). ${diagnostics}`);
       if (failure) throw new Error(failure);
       if (nativeSendPending) {
@@ -923,30 +1009,6 @@ function createStreaming(rt, regular, adapter) {
       }
       return;
     }
-    if (active && engine.resident && microphoneReady) {
-      if (target() !== destination) {
-        rt.toastError("Volte \xE0 conversa original para finalizar o ditado");
-        return;
-      }
-      const owner = destination;
-      const draft = String(S.Composer.Text() || "");
-      trace(`punctuation sending=${[".", ",", "?"].map((mark) => draft.split(mark).length - 1).join(",")}`);
-      releaseCapture();
-      if (!send || !draft.trim()) return;
-      delivering = true;
-      refresh();
-      try {
-        trace("sending current streaming draft");
-        await delivery.sendTranscript(draft, owner);
-        trace("delivery completed");
-      } catch (error) {
-        rt.toastError(errorMessage(error));
-      } finally {
-        delivering = false;
-        refresh();
-      }
-      return;
-    }
     if (!active) {
       if (!text || delivering) return;
       if (target() !== destination) {
@@ -985,6 +1047,11 @@ function createStreaming(rt, regular, adapter) {
   async function toggle(send = false) {
     if (disposed) return;
     if (delivering) return;
+    if (!active && destination && destination !== target()) {
+      text = "";
+      destination = "";
+      failure = "";
+    }
     if (!active && streaming) {
       text = "";
       destination = "";
@@ -995,10 +1062,6 @@ function createStreaming(rt, regular, adapter) {
       return;
     }
     if (!rt.settings.enabled || regular.active() || !target() || !S.Composer.Active()) return;
-    if (destination && destination !== target()) {
-      rt.toastError("Volte \xE0 conversa original para recuperar a transcri\xE7\xE3o");
-      return;
-    }
     if (text) {
       rt.toastError("A grava\xE7\xE3o anterior foi mantida. Copie a pr\xE9via ou descarte antes de iniciar outra.");
       return;
@@ -1209,7 +1272,7 @@ function createNemotronSession(rt, trace) {
       const runtime = await rt.rpc("captureRuntime", { engine: "nemotron" }, { timeout: 90 });
       if (disposed || version !== lifecycle || !enabled()) throw new Error("Configura\xE7\xE3o do ditado alterada");
       if (!runtime.resident) return { runtime };
-      const child = rt.S.Process.Spawn({ program: runtime.program, args: runtime.args, stdin: "warm\n", keepStdin: true });
+      const child = rt.S.Process.Spawn({ program: runtime.program, args: runtime.args, ...runtime.env ? { env: runtime.env } : {}, stdin: "warm\n", keepStdin: true });
       owned = child;
       resident = child;
       let exit;
@@ -2011,12 +2074,12 @@ function createPcmPlayback(rt) {
     const gen = ++generation;
     runtime ??= await rt.rpc("playbackRuntime");
     if (gen !== generation) return;
-    if (runtime.platform !== "darwin") {
+    if (runtime.platform !== "darwin" && runtime.platform !== "linux") {
       nativeActive = true;
       try {
         const playback = rt.S.Audio.PlayFileAsync(url, { volume });
         onStarted();
-        if (paused) rt.S.Audio.Pause();
+        if (paused) pause(true);
         const completed = await playback;
         if (gen === generation && !completed) throw new Error("O player nativo n\xE3o conseguiu reproduzir o streaming de \xE1udio.");
       } finally {
@@ -2051,7 +2114,7 @@ function createPcmPlayback(rt) {
       if (paused) pause(true);
       const exit = await current.WaitAsync();
       if (gen !== generation) return;
-      if (!complete || exit.code !== 0) throw new Error(failure || exit.error || `O player PCM terminou sem concluir o \xE1udio (${exit.code ?? "sem c\xF3digo"}).`);
+      if (!complete || exit.code !== 0) throw new Error(failure || exit.error || `O player de \xE1udio terminou sem concluir o \xE1udio (${exit.code ?? "sem c\xF3digo"}).`);
     } catch (error) {
       if (gen === generation) throw new Error(errorMessage(error));
     } finally {
@@ -3005,7 +3068,7 @@ function installComposerControls(rt, dictate, reading) {
 var LOCAL_MODELS = {
   libra: { title: "Modelo Libra TTS", description: "Leitura em voz alta, com oito vozes. Cerca de 1 GB de modelos, al\xE9m das depend\xEAncias.", ready: "libraReady" },
   whisper: { title: "Modelo Whisper", description: "Large V3 Turbo Q5: transcreve ap\xF3s gravar. Modelo de 547 MiB, al\xE9m do runtime.", ready: "whisperReady" },
-  nemotron: { title: "Modelo Nemotron", description: "Ditado em streaming cont\xEDnuo. Download de 453 MiB. Mac Apple Silicon ou Linux x64; PortAudio no Linux.", ready: "nemotronReady" }
+  nemotron: { title: "Modelo Nemotron", description: "Checkpoint oficial NVIDIA 0,6B (cerca de 2,55 GB), com PyTorch e Transformers. Linux: CUDA. Mac Apple Silicon: MPS quando dispon\xEDvel, sen\xE3o CPU. Pontua\xE7\xE3o final local.", ready: "nemotronReady" }
 };
 function installActive(phase) {
   return phase === "running" || phase === "cancelling";
@@ -3412,6 +3475,7 @@ function createSettingsPage(ctx, rt) {
         tts.voice
       );
       const whisperGpu = gpuOptions(stt.whisperGpu);
+      const nemotronGpu = gpuOptions(stt.nemotronGpu);
       const libraGpu = gpuOptions(tts.libraGpu);
       const modelRow = stt.provider === "whisper" || stt.provider === "nemotron" ? null : textRow(
         "stt-model",
@@ -3448,17 +3512,17 @@ function createSettingsPage(ctx, rt) {
           })
         ),
         ...stt.provider === "whisper" || stt.provider === "nemotron" ? [modelInstalls.render(stt.provider)] : [],
-        ...stt.provider === "whisper" && state.gpus.length > 1 ? [
+        ...(stt.provider === "whisper" || stt.provider === "nemotron") && state.gpus.length > 1 ? [
           row(
             "stt-gpu",
-            "GPU do Whisper",
-            "Dispositivo CUDA usado pelo Whisper local. Autom\xE1tica usa a GPU padr\xE3o do CUDA.",
+            stt.provider === "nemotron" ? "GPU do Nemotron" : "GPU do Whisper",
+            stt.provider === "nemotron" ? "Dispositivo CUDA usado pelo Nemotron local. Autom\xE1tica usa a GPU padr\xE3o do CUDA." : "Dispositivo CUDA usado pelo Whisper local. Autom\xE1tica usa a GPU padr\xE3o do CUDA.",
             settingsSelect({
               key: "stt-gpu-select",
-              options: whisperGpu.options,
-              value: whisperGpu.value,
-              onChange: (event) => patchStt({ whisperGpu: gpuValue(event) }),
-              label: "GPU do Whisper",
+              options: (stt.provider === "nemotron" ? nemotronGpu : whisperGpu).options,
+              value: (stt.provider === "nemotron" ? nemotronGpu : whisperGpu).value,
+              onChange: (event) => patchStt(stt.provider === "nemotron" ? { nemotronGpu: gpuValue(event) } : { whisperGpu: gpuValue(event) }),
+              label: stt.provider === "nemotron" ? "GPU do Nemotron" : "GPU do Whisper",
               w: 280
             })
           )
@@ -3467,15 +3531,14 @@ function createSettingsPage(ctx, rt) {
         row(
           "stt-language",
           "Language",
-          stt.provider === "nemotron" ? "Automatically detected language." : "ISO 639-1 code, or auto-detect.",
+          stt.provider === "nemotron" ? "Language prompt for Nemotron; automatic detection is the default." : "ISO 639-1 code, or auto-detect.",
           settingsSelect({
             key: "stt-language-select",
-            options: languageOptions,
-            value: stt.provider === "nemotron" ? "" : stt.language,
-            disabled: stt.provider === "nemotron",
-            onChange: (event) => patchStt({ language: event.value }),
+            options: stt.provider === "nemotron" ? NEMOTRON_LANGUAGE_OPTIONS : languageOptions,
+            value: stt.provider === "nemotron" ? stt.nemotronLanguage : stt.language,
+            onChange: (event) => patchStt(stt.provider === "nemotron" ? { nemotronLanguage: event.value } : { language: event.value }),
             label: "Language",
-            w: 220
+            w: stt.provider === "nemotron" ? 280 : 220
           })
         ),
         textRow(

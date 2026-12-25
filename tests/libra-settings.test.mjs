@@ -61,15 +61,26 @@ test("Plugin volume defaults to 90 and preserves zero without amplification", ()
 test("GPU selections default to automatic and accept only non-negative integers", () => {
   const defaults = normalizeSettings(undefined)
   assert.equal(defaults.stt.whisperGpu, null)
+  assert.equal(defaults.stt.nemotronGpu, null)
   assert.equal(defaults.tts.libraGpu, null)
   for (const gpu of [0, 1, 7]) {
-    const settings = normalizeSettings({ stt: { whisperGpu: gpu }, tts: { libraGpu: gpu } })
+    const settings = normalizeSettings({ stt: { whisperGpu: gpu, nemotronGpu: gpu }, tts: { libraGpu: gpu } })
     assert.equal(settings.stt.whisperGpu, gpu)
+    assert.equal(settings.stt.nemotronGpu, gpu)
     assert.equal(settings.tts.libraGpu, gpu)
   }
   for (const gpu of [-1, 1.5, NaN, Infinity, "1", true, {}]) {
-    const settings = normalizeSettings({ stt: { whisperGpu: gpu }, tts: { libraGpu: gpu } })
+    const settings = normalizeSettings({ stt: { whisperGpu: gpu, nemotronGpu: gpu }, tts: { libraGpu: gpu } })
     assert.equal(settings.stt.whisperGpu, null)
+    assert.equal(settings.stt.nemotronGpu, null)
     assert.equal(settings.tts.libraGpu, null)
+  }
+})
+
+test("Nemotron language defaults to auto and accepts only model-supported prompts", () => {
+  assert.equal(normalizeSettings(undefined).stt.nemotronLanguage, "auto")
+  assert.equal(normalizeSettings({ stt: { nemotronLanguage: "pt-BR" } }).stt.nemotronLanguage, "pt-BR")
+  for (const value of ["unknown", "", "pt", null, 12]) {
+    assert.equal(normalizeSettings({ stt: { nemotronLanguage: value } }).stt.nemotronLanguage, "auto")
   }
 })

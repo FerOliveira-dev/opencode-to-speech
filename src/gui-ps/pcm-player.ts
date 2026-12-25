@@ -44,14 +44,13 @@ export function createPcmPlayback(rt: Runtime) {
     const gen = ++generation
     runtime ??= await rt.rpc("playbackRuntime")
     if (gen !== generation) return
-    if (runtime.platform !== "darwin") {
-      // Preserve the existing native WAV URL backend on Linux and other hosts.
-      // Only macOS replaces it with the local incremental PCM helper.
+    if (runtime.platform !== "darwin" && runtime.platform !== "linux") {
+      // Windows uses the host player, whose audio clips support pause/resume.
       nativeActive = true
       try {
         const playback = rt.S.Audio.PlayFileAsync(url, { volume })
         onStarted()
-        if (paused) rt.S.Audio.Pause()
+        if (paused) pause(true)
         const completed = await playback
         if (gen === generation && !completed) throw new Error("O player nativo não conseguiu reproduzir o streaming de áudio.")
       } finally {
@@ -82,7 +81,7 @@ export function createPcmPlayback(rt: Runtime) {
       if (paused) pause(true)
       const exit = await current.WaitAsync()
       if (gen !== generation) return
-      if (!complete || exit.code !== 0) throw new Error(failure || exit.error || `O player PCM terminou sem concluir o áudio (${exit.code ?? "sem código"}).`)
+      if (!complete || exit.code !== 0) throw new Error(failure || exit.error || `O player de áudio terminou sem concluir o áudio (${exit.code ?? "sem código"}).`)
     } catch (error) {
       if (gen === generation) throw new Error(errorMessage(error))
     } finally {

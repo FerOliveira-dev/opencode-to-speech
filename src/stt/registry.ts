@@ -4,10 +4,10 @@ import { nemotronRuntime } from "./nemotron/runtime"
 import { stopWhisper, transcribeWhisper, warmWhisper } from "./whisper/transcribe.ts"
 import { transcribeAudio } from "./remote/providers"
 
-export async function captureRuntime(engine = "whisper") {
+export async function captureRuntime(engine = "whisper", settings?: SttSettings) {
   if (engine !== "whisper" && engine !== "nemotron") throw new Error("Engine de captura não suportada.")
   // Nemotron owns a continuous, cross-platform microphone stream in its resident worker.
-  if (engine === "nemotron") return nemotronRuntime()
+  if (engine === "nemotron") return nemotronRuntime(settings)
   return nativeCaptureRuntime()
 }
 

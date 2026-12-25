@@ -162,6 +162,7 @@ class InstallerTest(unittest.TestCase):
     def test_libra_model_files_use_release_manifest_and_versioned_github_urls(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
+            release_tag, release_url, _ = installer.MODEL_RELEASES["libra"]
             manifest_assets = []
             for name in installer.LIBRA_MODEL_FILES:
                 content = b"synthetic " + name.encode()
@@ -171,30 +172,64 @@ class InstallerTest(unittest.TestCase):
                     "asset": asset_name,
                     "bytes": len(content),
                     "sha256": hashlib.sha256(content).hexdigest(),
-                    "download_url": f"{installer.MODEL_RELEASE_URL}/{asset_name}",
+                    "download_url": f"{release_url}/{asset_name}",
                 })
-            manifest = {"release": installer.MODEL_RELEASE_TAG, "assets": manifest_assets}
+            manifest = {"release": release_tag, "assets": manifest_assets}
             target = base / "libra-tts/model"
             with patch.object(installer, "load_model_manifest", return_value=manifest), patch.object(installer, "verified_download") as download:
                 installer.prepare_libra_model(base / "libra-tts")
             self.assertEqual(download.call_count, len(installer.LIBRA_MODEL_FILES))
             for name, call in zip(installer.LIBRA_MODEL_FILES, download.call_args_list):
                 args = call.args
-                self.assertEqual(args[0], f"{installer.MODEL_RELEASE_URL}/{Path(name).name}")
+                self.assertEqual(args[0], f"{release_url}/{Path(name).name}")
                 self.assertEqual(args[1], target / name)
 
+    def test_whisper_model_uses_its_own_release(self):
+        release_tag, release_url, _ = installer.MODEL_RELEASES["whisper"]
+        content = b"whisper fixture"
+        asset = {
+            "path": f"whisper/{installer.WHISPER_MODEL_FILE}",
+            "asset": installer.WHISPER_MODEL_FILE,
+            "bytes": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "download_url": f"{release_url}/{installer.WHISPER_MODEL_FILE}",
+        }
+        manifest = {"release": release_tag, "assets": [asset]}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(installer, "load_model_manifest", return_value=manifest) as load, \
+                patch.object(installer, "verified_download") as download:
+            installer.download_model_assets(
+                "whisper", Path(directory), (installer.WHISPER_MODEL_FILE,))
+        load.assert_called_once_with("whisper")
+        download.assert_called_once_with(
+            f"{release_url}/{installer.WHISPER_MODEL_FILE}",
+            Path(directory) / installer.WHISPER_MODEL_FILE,
+            asset["sha256"], len(content))
+
+    def test_model_manifests_are_pinned_per_component(self):
+        for component, (release_tag, release_url, _) in installer.MODEL_RELEASES.items():
+            with self.subTest(component=component):
+                self.assertNotEqual(release_tag, "voice-models-v1")
+                self.assertIn(release_tag, release_url)
+                self.assertRegex(installer.MODEL_RELEASES[component][2], r"^[0-9a-f]{64}$")
+
     def test_manifest_digest_is_pinned_before_entries_are_used(self):
-        data = json.dumps({"release": installer.MODEL_RELEASE_TAG, "assets": []}).encode()
+        release_tag, release_url, _ = installer.MODEL_RELEASES["libra"]
+        data = json.dumps({"release": release_tag, "assets": []}).encode()
         response = io.BytesIO(data)
-        with patch.object(installer, "MODEL_MANIFEST_SHA256", hashlib.sha256(data).hexdigest()), patch.object(installer.urllib.request, "urlopen", return_value=response) as urlopen:
-            manifest = installer.load_model_manifest()
-        self.assertEqual(manifest["release"], installer.MODEL_RELEASE_TAG)
-        urlopen.assert_called_once_with(installer.MODEL_MANIFEST_URL, timeout=30, context=installer.tls_context())
+        with patch.dict(installer.MODEL_RELEASES, {"libra": (
+                release_tag, release_url, hashlib.sha256(data).hexdigest())}), \
+                patch.object(installer.urllib.request, "urlopen", return_value=response) as urlopen:
+            manifest = installer.load_model_manifest("libra")
+        self.assertEqual(manifest["release"], release_tag)
+        urlopen.assert_called_once_with(
+            f"{release_url}/manifest.json?sha256={hashlib.sha256(data).hexdigest()}",
+            timeout=30, context=installer.tls_context())
 
     def test_unpinned_or_invalid_manifest_is_rejected(self):
         response = io.BytesIO(b'{"release":"voice-models-v1","assets":[]}')
         with patch.object(installer.urllib.request, "urlopen", return_value=response), self.assertRaisesRegex(ValueError, "não corresponde"):
-            installer.load_model_manifest()
+            installer.load_model_manifest("libra")
 
     def test_manifest_cannot_redirect_asset_download_to_another_host(self):
         asset = {
@@ -204,7 +239,7 @@ class InstallerTest(unittest.TestCase):
             "sha256": "0" * 64,
             "download_url": "https://huggingface.co/malicious.bin",
         }
-        with tempfile.TemporaryDirectory() as directory, patch.object(installer, "load_model_manifest", return_value={"release": installer.MODEL_RELEASE_TAG, "assets": [asset]}), patch.object(installer, "verified_download") as download:
+        with tempfile.TemporaryDirectory() as directory, patch.object(installer, "load_model_manifest", return_value={"release": installer.MODEL_RELEASES["whisper"][0], "assets": [asset]}), patch.object(installer, "verified_download") as download:
             with self.assertRaisesRegex(ValueError, "Entrada inválida"):
                 installer.download_model_assets("whisper", Path(directory), (installer.WHISPER_MODEL_FILE,))
         download.assert_not_called()
@@ -343,55 +378,114 @@ class InstallerTest(unittest.TestCase):
                     installer.main()
             prepare.assert_not_called()
 
-    def nemotron_archive(self, path, extra=None):
-        with tarfile.open(path, "w:bz2") as archive:
-            for name in (*installer.NEMOTRON_FILES, "test_wavs/fr.wav", "README.md"):
-                data = ("fixture " + name).encode()
-                member = tarfile.TarInfo(f"{installer.NEMOTRON_MODEL}/{name}")
-                member.size = len(data)
-                archive.addfile(member, io.BytesIO(data))
-            if extra:
-                archive.addfile(extra)
+    def test_nemotron_model_downloads_pinned_release_assets_and_reassembles_weights(self):
+        checkpoint = b"official checkpoint fixture"
+        parts = (b"official ", b"checkpoint fixture")
+        part_records = tuple(
+            (name, hashlib.sha256(content).hexdigest(), len(content))
+            for (name, _, _), content in zip(installer.NEMOTRON_MODEL_PARTS, parts))
+        model_assets = dict(installer.NEMOTRON_ASSETS)
+        model_assets["model.safetensors"] = (
+            hashlib.sha256(checkpoint).hexdigest(), len(checkpoint))
 
-    def test_nemotron_model_extracts_and_reuses_verified_files(self):
-        with tempfile.TemporaryDirectory() as directory:
+        def download(url, target, digest, size):
+            if target.name in {record[0] for record in part_records}:
+                content = parts[[record[0] for record in part_records].index(target.name)]
+                target.write_bytes(content)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(installer, "verified_download", side_effect=download) as fetch, \
+                patch.object(installer, "NEMOTRON_ASSETS", model_assets), \
+                patch.object(installer, "NEMOTRON_MODEL_PARTS", part_records):
             root = Path(directory)
-            archive = root / "model.tar.bz2"
-            self.nemotron_archive(archive)
-            model = installer.install_nemotron_model(archive, root / "models")
-            self.assertFalse(installer.missing_files(model, installer.NEMOTRON_FILES))
+            model = installer.install_nemotron_model(root)
+            self.assertEqual(model, root / installer.NEMOTRON_MODEL)
+            self.assertEqual(fetch.call_count, len(installer.NEMOTRON_FILES) - 1 + len(part_records))
+            calls = {call.args[1].name: call.args for call in fetch.call_args_list}
+            self.assertEqual(
+                set(calls),
+                (set(installer.NEMOTRON_FILES) - {"model.safetensors"})
+                | {record[0] for record in part_records})
+            for name in set(installer.NEMOTRON_FILES) - {"model.safetensors"}:
+                digest, size = model_assets[name]
+                url, target, expected_digest, expected_size = calls[name]
+                self.assertEqual(target, model / name)
+                self.assertEqual(url, f"{installer.NEMOTRON_RELEASE_URL}/{name}")
+                self.assertEqual(expected_digest, digest)
+                self.assertEqual(expected_size, size)
+            for name, digest, size in part_records:
+                url, _, expected_digest, expected_size = calls[name]
+                self.assertEqual(url, f"{installer.NEMOTRON_RELEASE_URL}/{name}")
+                self.assertEqual((expected_digest, expected_size), (digest, size))
+            self.assertEqual((model / "model.safetensors").read_bytes(), checkpoint)
+            self.assertTrue((model / "NOTICE.md").is_file())
             self.assertTrue((model / "LICENSE-OpenMDW-1.1.txt").is_file())
-            self.assertEqual(installer.install_nemotron_model(archive, root / "models"), model)
-            (model / "tokens.txt").write_bytes(b"user change")
-            with self.assertRaisesRegex(ValueError, "preservado"):
-                installer.install_nemotron_model(archive, root / "models")
-            self.assertEqual((model / "tokens.txt").read_bytes(), b"user change")
 
-    def test_nemotron_archive_rejects_traversal_links_and_missing_files(self):
-        with tempfile.TemporaryDirectory() as directory:
+    def test_nemotron_model_rejects_modified_notices_without_overwriting(self):
+        assets = dict(installer.NEMOTRON_ASSETS)
+        assets["model.safetensors"] = (hashlib.sha256(b"fixture").hexdigest(), 7)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(installer, "verified_download"), \
+                patch.object(installer, "NEMOTRON_ASSETS", assets):
             root = Path(directory)
-            for kind in ("traversal", "symlink", "hardlink", "missing"):
-                with self.subTest(kind=kind):
-                    archive = root / f"{kind}.tar.bz2"
-                    if kind == "missing":
-                        with tarfile.open(archive, "w:bz2"):
-                            pass
-                    else:
-                        member = tarfile.TarInfo(f"{installer.NEMOTRON_MODEL}/../../escape" if kind == "traversal"
-                                                else f"{installer.NEMOTRON_MODEL}/link")
-                        if kind in ("symlink", "hardlink"):
-                            member.type = tarfile.SYMTYPE if kind == "symlink" else tarfile.LNKTYPE
-                            member.linkname = "/etc/passwd"
-                        self.nemotron_archive(archive, member)
-                    with self.assertRaises(ValueError):
-                        installer.install_nemotron_model(archive, root / kind)
-                    self.assertFalse((root / kind / installer.NEMOTRON_MODEL).exists())
-                    self.assertFalse((root / "escape").exists())
+            model_dir = root / installer.NEMOTRON_MODEL
+            model_dir.mkdir()
+            (model_dir / "model.safetensors").write_bytes(b"fixture")
+            model = installer.install_nemotron_model(root)
+            (model / "NOTICE.md").write_text("modificado")
+            with self.assertRaisesRegex(ValueError, "NOTICE.md"):
+                installer.install_nemotron_model(root)
+            self.assertEqual((model / "NOTICE.md").read_text(), "modificado")
 
-    def test_nemotron_preflight_accepts_linux_without_cuda_or_swift(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(installer.platform, "system", return_value="Linux"), patch.object(installer.platform, "machine", return_value="x86_64"), patch.object(installer.ctypes.util, "find_library", return_value="libportaudio.so.2"), patch.object(installer.ctypes, "CDLL") as library, patch.object(installer, "run") as run:
+    def test_nemotron_model_updates_the_previous_punctuation_notice(self):
+        assets = dict(installer.NEMOTRON_ASSETS)
+        assets["model.safetensors"] = (hashlib.sha256(b"fixture").hexdigest(), 7)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(installer, "verified_download"), \
+                patch.object(installer, "NEMOTRON_ASSETS", assets):
+            root = Path(directory)
+            model_dir = root / installer.NEMOTRON_MODEL
+            model_dir.mkdir()
+            (model_dir / "model.safetensors").write_bytes(b"fixture")
+            model = installer.install_nemotron_model(root)
+            source = Path(__file__).resolve().parents[1] / "tools/nemotron-local/NOTICE.md"
+            old = source.read_text().replace(
+                "These unchanged files come from the official checkpoint at the pinned\n"
+                "revision. The project distributes them in its `nemotron-model-v1` GitHub\n"
+                "Release; the 2.55 GB weights file is split into two release assets and\n"
+                "reassembled and verified by the installer. No third-party conversions or\n"
+                "quantized ONNX exports are used:",
+                "The installer downloads these files directly from the official checkpoint at\n"
+                "the pinned revision, without third-party conversions or quantized ONNX\n"
+                "exports:")
+            old = old.replace(
+                "Runtime: Hugging Face Transformers 5.27.1 (`AutoProcessor` and\n"
+                "`AutoModelForRNNT`) with PyTorch 2.9.1. The checkpoint runs in `float16` on\n"
+                "CUDA on Linux and on MPS on Apple Silicon, falling back to `float32` on CPU,\n"
+                "using the official cache-aware streaming processor options and\n"
+                "encoder/decoder caches. No sherpa-onnx graphs or third-party FP16 ONNX\n"
+                "conversions are installed or used.",
+                "Runtime: Hugging Face Transformers 5.27.1 (`AutoProcessor` and\n"
+                "`AutoModelForRNNT`) with PyTorch 2.9.1. The checkpoint runs in `float16` on\n"
+                "CUDA on Linux and on Apple Silicon, using the official cache-aware streaming\n"
+                "processor options and encoder/decoder caches. No sherpa-onnx graphs or\n"
+                "third-party FP16 ONNX conversions are installed or used.")
+            old = old.replace(
+                "smoke test of the model loader; it is not part of the checkpoint.\n",
+                "smoke test of the model loader; it is not part of the checkpoint. The local\n"
+                "punctuation model is documented in `NOTICE-PUNCTUATION.md`.\n")
+            self.assertEqual(
+                hashlib.sha256(old.encode()).hexdigest(),
+                installer.NEMOTRON_LEGACY_NOTICE_SHA256)
+            (model / "NOTICE.md").write_text(old)
+            installer.install_nemotron_model(root)
+            self.assertEqual((model / "NOTICE.md").read_bytes(), source.read_bytes())
+
+    def test_nemotron_linux_preflight_checks_portaudio_and_cuda(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(installer.platform, "system", return_value="Linux"), patch.object(installer.platform, "machine", return_value="x86_64"), patch.object(installer.ctypes.util, "find_library", return_value="libportaudio.so.2"), patch.object(installer.ctypes, "CDLL") as library, patch.object(installer, "check_cuda") as check_cuda, patch.object(installer, "run") as run:
             installer.preflight(("nemotron",), Path(directory))
             library.assert_called_once_with("libportaudio.so.2")
+            check_cuda.assert_called_once_with()
             run.assert_not_called()
 
     def test_missing_linux_portaudio_stops_before_downloading_models(self):
@@ -420,28 +514,83 @@ class InstallerTest(unittest.TestCase):
                 installer.prepare_all(base, "nemotron")
             self.assertEqual(json.loads((base / "stt.json").read_text()), {"provider": "whisper"})
 
-    def test_nemotron_uses_project_release_and_isolated_environment(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(installer, "check_nemotron_platform"), patch.object(installer, "verified_download") as download, patch.object(installer, "install_nemotron_model") as install, patch.object(installer, "run") as run:
+    def test_nemotron_mac_installs_transformers_and_cpu_runtime(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(installer, "check_nemotron_platform"), patch.object(installer.platform, "system", return_value="Darwin"), patch.object(installer.platform, "machine", return_value="arm64"), patch.object(installer, "check_cuda") as check_cuda, patch.object(installer, "install_nemotron_model") as install, patch.object(installer, "run") as run:
             base = Path(directory)
             install.return_value = base / "nemotron" / installer.NEMOTRON_MODEL
             installer.prepare_nemotron(base)
-            download.assert_called_once_with(f"{installer.MODEL_RELEASE_URL}/{installer.NEMOTRON_ARCHIVE}",
-                                             base / "nemotron" / installer.NEMOTRON_ARCHIVE,
-                                             installer.NEMOTRON_SHA256, installer.NEMOTRON_BYTES)
+            check_cuda.assert_not_called()
+            install.assert_called_once_with(base / "nemotron")
             commands = [call.args[0] for call in run.call_args_list]
-            self.assertTrue(any(f"sherpa-onnx=={installer.SHERPA_ONNX_VERSION}" in command for command in commands))
+            self.assertTrue(any(f"torch=={installer.NEMOTRON_TORCH_VERSION}" in command for command in commands))
+            self.assertTrue(any(f"transformers=={installer.NEMOTRON_TRANSFORMERS_VERSION}" in command for command in commands))
             self.assertTrue(any(f"sounddevice=={installer.SOUNDDEVICE_VERSION}" in command for command in commands))
-            self.assertTrue(all("whisper" not in " ".join(command) for command in commands))
+            self.assertTrue(any(f"tokenizers=={installer.NEMOTRON_TOKENIZERS_VERSION}" in command for command in commands))
+            self.assertFalse(any("onnxruntime" in " ".join(command) for command in commands))
+            self.assertFalse(any("whisper" in " ".join(command) for command in commands))
+            self.assertFalse(any("sherpa-onnx" in " ".join(command) for command in commands))
+            self.assertFalse(any("nvidia-" in part for command in commands for part in command))
             self.assertEqual(commands[-1][0], str(base / "nemotron/.venv/bin/python"))
             self.assertTrue(commands[-1][1].endswith("/nemotron-local/validate.py"))
-            self.assertEqual(json.loads((base / "nemotron/capture.json").read_text())["streaming"], True)
+            self.assertIsNone(run.call_args_list[-1].kwargs.get("extra_env"))
+            capture = json.loads((base / "nemotron/capture.json").read_text())
+            self.assertEqual(capture["streaming"], True)
+            self.assertEqual(capture["cuda"], False)
+            self.assertEqual(capture["runtime"], "transformers")
+            self.assertEqual(capture["model"], installer.NEMOTRON_MODEL)
 
-    def test_nemotron_release_descriptor_matches_pinned_download(self):
+    def test_nemotron_linux_installs_torch_cuda_and_validates_official_checkpoint(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(installer, "check_nemotron_platform"), patch.object(installer.platform, "system", return_value="Linux"), patch.object(installer.platform, "machine", return_value="x86_64"), patch.object(installer, "check_cuda") as check_cuda, patch.object(installer, "install_nemotron_model") as install, patch.object(installer, "run") as run:
+            base = Path(directory)
+            install.return_value = base / "nemotron" / installer.NEMOTRON_MODEL
+            (base / "nemotron/.venv/bin").mkdir(parents=True)
+            (base / "nemotron/.venv/bin/python").write_text("fixture")
+            nvidia = base / "nemotron/.venv/lib/python3.12/site-packages/nvidia"
+            (nvidia / "cudnn/lib").mkdir(parents=True)
+            (nvidia / "cublas/lib").mkdir(parents=True)
+            installer.prepare_nemotron(base)
+            check_cuda.assert_called_once_with()
+            install.assert_called_once_with(base / "nemotron")
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertTrue(any(f"torch=={installer.NEMOTRON_TORCH_VERSION}" in command for command in commands))
+            self.assertTrue(any(installer.NEMOTRON_TORCH_CUDA_INDEX in command for command in commands))
+            self.assertTrue(any(f"transformers=={installer.NEMOTRON_TRANSFORMERS_VERSION}" in command for command in commands))
+            self.assertTrue(any(f"tokenizers=={installer.NEMOTRON_TOKENIZERS_VERSION}" in command for command in commands))
+            self.assertTrue(any(f"soxr=={installer.NEMOTRON_SOXR_VERSION}" in command for command in commands))
+            self.assertFalse(any("sherpa-onnx" in "\n".join(command) for command in commands))
+            self.assertFalse(any("onnxruntime-gpu" in "\n".join(command) for command in commands))
+            expected_libraries = installer.os.pathsep.join([
+                str(nvidia / "cublas/lib"), str(nvidia / "cudnn/lib"),
+            ])
+            self.assertEqual(run.call_args_list[-1].kwargs["extra_env"], {"LD_LIBRARY_PATH": expected_libraries})
+            self.assertEqual(commands[-1][0], str(base / "nemotron/.venv/bin/python"))
+            self.assertTrue(commands[-1][1].endswith("/nemotron-local/validate.py"))
+            capture = json.loads((base / "nemotron/capture.json").read_text())
+            self.assertEqual(capture["streaming"], True)
+            self.assertEqual(capture["cuda"], True)
+            self.assertEqual(capture["runtime"], "transformers")
+            self.assertEqual(capture["model"], installer.NEMOTRON_MODEL)
+            self.assertEqual(capture["revision"], installer.NEMOTRON_REVISION)
+
+    def test_nemotron_release_descriptor_matches_pinned_checkpoint(self):
         path = Path(__file__).resolve().parents[1] / "tools/nemotron-local/nemotron-manifest.json"
         manifest = json.loads(path.read_text())
-        self.assertEqual(manifest["sha256"], installer.NEMOTRON_SHA256)
-        self.assertEqual(manifest["bytes"], installer.NEMOTRON_BYTES)
-        self.assertEqual(manifest["download_url"], f"{installer.MODEL_RELEASE_URL}/{installer.NEMOTRON_ARCHIVE}")
+        self.assertEqual(manifest["model"], installer.NEMOTRON_MODEL)
+        self.assertEqual(manifest["repository"], installer.NEMOTRON_REPOSITORY)
+        self.assertEqual(manifest["revision"], installer.NEMOTRON_REVISION)
+        self.assertEqual(manifest["source_url"], f"https://huggingface.co/{installer.NEMOTRON_REPOSITORY}")
+        self.assertEqual(
+            manifest["distribution_release"],
+            f"https://github.com/FerOliveira-dev/opencode-to-speech/releases/tag/{installer.NEMOTRON_RELEASE_TAG}")
+        self.assertEqual(set(manifest["files"]), set(installer.NEMOTRON_FILES))
+        for name, (digest, size) in installer.NEMOTRON_ASSETS.items():
+            entry = manifest["files"][name]
+            self.assertEqual(entry["sha256"], digest)
+            self.assertEqual(entry["bytes"], size)
+        self.assertEqual(
+            manifest["files"]["model.safetensors"]["release_parts"],
+            [{"asset": name, "sha256": digest, "bytes": size}
+             for name, digest, size in installer.NEMOTRON_MODEL_PARTS])
 
     def test_subprocess_preserves_network_policy_but_not_unrelated_secrets(self):
         settings = {key: "authorized" for key in installer.NETWORK_ENVIRONMENT}
@@ -532,14 +681,15 @@ basicConstraints = CA:FALSE
             openssl("ca", "-batch", "-config", "ca.cnf", "-in", "server.csr", "-out", "valid.pem")
             openssl("ca", "-batch", "-config", "ca.cnf", "-in", "server.csr", "-out", "expired.pem", "-startdate", "20000101000000Z", "-enddate", "20010101000000Z")
 
-            manifest = json.dumps({"release": installer.MODEL_RELEASE_TAG, "assets": []}).encode()
+            release_tag, release_url, _ = installer.MODEL_RELEASES["libra"]
+            manifest = json.dumps({"release": release_tag, "assets": []}).encode()
             content = b"local verified asset"
 
             class Handler(BaseHTTPRequestHandler):
                 def do_GET(self):
                     self.send_response(200)
                     self.end_headers()
-                    self.wfile.write(manifest if self.path == "/manifest" else content)
+                    self.wfile.write(manifest if self.path.startswith("/manifest.json") else content)
 
                 def log_message(self, *args):
                     pass
@@ -562,12 +712,12 @@ basicConstraints = CA:FALSE
                     if trusted:
                         environment["SSL_CERT_FILE"] = str(root / "ca.pem")
                     try:
-                        with patch.dict(os.environ, environment, clear=True), patch.object(installer, "MODEL_MANIFEST_URL", url + "/manifest"), patch.object(installer, "MODEL_MANIFEST_SHA256", hashlib.sha256(manifest).hexdigest()):
+                        with patch.dict(os.environ, environment, clear=True), patch.dict(installer.MODEL_RELEASES, {"libra": (release_tag, url, hashlib.sha256(manifest).hexdigest())}):
                             for kind in ("manifest", "model", "runtime"):
                                 target = root / f"{certificate}-{hostname}-{trusted}-{kind}.bin"
                                 def download():
                                     if kind == "manifest":
-                                        return installer.load_model_manifest()
+                                        return installer.load_model_manifest("libra")
                                     return installer.verified_download(url + "/" + kind, target, hashlib.sha256(content).hexdigest(), len(content))
                                 if succeeds:
                                     download()

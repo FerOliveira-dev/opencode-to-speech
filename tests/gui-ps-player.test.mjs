@@ -28,7 +28,8 @@ function fixture(platform = "darwin") {
       calls.push({ method, input })
       if (method === "speakPrepare") return { id: "stream", url: "http://127.0.0.1/voice?token=test" }
       if (method === "speakCancel") return {}
-      if (method === "playbackRuntime") return { platform, program: "/python", script: "/play-stream.py" }
+      if (method === "playbackRuntime") return { platform, program: "/python",
+        script: platform === "linux" ? "/play-linux.py" : "/play-stream.py" }
       throw new Error(`Unexpected buffered RPC: ${method}`)
     },
     S: { Process: { Spawn: (spec) => {
@@ -55,7 +56,7 @@ function fixture(platform = "darwin") {
   return { player: module.exports.createPlayer(rt), calls, errors,
     start: () => notify("stdout", JSON.stringify({ event: "started" })),
     finish: (ok = true) => {
-      if (platform !== "darwin") { endPlayback(ok); return }
+      if (platform === "windows") { endPlayback(ok); return }
       notify("stdout", JSON.stringify(ok ? { event: "completed" } : { event: "error", message: "Falha no streaming PCM" })); endPlayback({ code: ok ? 0 : 1 })
     },
   }
@@ -81,33 +82,36 @@ test("desktop starts PCM playback before synthesis completes without WAV bufferi
   assert.deepEqual(errors, [])
 })
 
-test("Linux keeps native WAV streaming and never starts the macOS PCM helper", async () => {
-  const { player, calls, errors, finish } = fixture("linux")
+test("Linux uses the controllable helper so dictation can pause and resume read-aloud", async () => {
+  const { player, calls, errors, start, finish } = fixture("linux")
   const playing = player.play("Primeiro bloco.")
   await flush()
   assert.equal(calls.find(call => call.method === "speakPrepare").input.format, "wav")
-  assert.equal(calls.find(call => call.method === "play-url").options.volume, 0.9)
-  assert.ok(!calls.some(call => call.method === "spawn-pcm"))
+  const spawn = calls.find(call => call.method === "spawn-pcm")
+  assert.equal(spawn.spec.args[0], "/play-linux.py")
+  assert.equal(spawn.spec.args[2], "0.9")
+  assert.ok(!calls.some(call => call.method === "play-url"))
+  start()
   assert.equal(player.state.phase, "speaking")
-  player.togglePause()
-  assert.equal(calls.at(-1).method, "native-pause")
-  player.togglePause()
-  assert.equal(calls.at(-1).method, "native-resume")
+  player.hold(true)
+  assert.deepEqual(calls.filter(call => call.method === "control").at(-1).input, { command: "pause" })
+  player.hold(false)
+  assert.deepEqual(calls.filter(call => call.method === "control").at(-1).input, { command: "resume" })
   finish()
   await playing
   assert.equal(player.state.phase, "idle")
   assert.deepEqual(errors, [])
 })
 
-test("Linux stop releases native playback and cancels its server stream", async () => {
+test("Linux stop releases helper playback and cancels its server stream", async () => {
   const { player, calls, errors } = fixture("linux")
   const playing = player.play("Um bloco.")
   await flush()
   player.stop()
   await playing
-  assert.ok(calls.some(call => call.method === "native-stop"))
+  assert.ok(calls.some(call => call.method === "control" && call.input.command === "stop"))
   assert.equal(calls.filter(call => call.method === "speakCancel").length, 1)
-  assert.ok(!calls.some(call => call.method === "spawn-pcm"))
+  assert.ok(calls.some(call => call.method === "spawn-pcm" && call.spec.args[0] === "/play-linux.py"))
   assert.deepEqual(errors, [])
 })
 
@@ -118,8 +122,8 @@ test("Linux native streaming failure stays visible without PCM fallback", async 
   finish(false)
   await playing
   assert.equal(player.state.phase, "error")
-  assert.match(errors[0], /player nativo/)
-  assert.ok(!calls.some(call => call.method === "spawn-pcm"))
+  assert.match(errors[0], /Falha no streaming PCM/)
+  assert.equal(calls.filter(call => call.method === "spawn-pcm").length, 1)
 })
 
 test("stop cancels the native stream and releases its server request", async () => {

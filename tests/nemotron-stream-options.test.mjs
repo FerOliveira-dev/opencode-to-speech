@@ -3,13 +3,15 @@ import { spawnSync } from "node:child_process"
 import { test } from "node:test"
 import { readFileSync } from "node:fs"
 
-test("Nemotron does not reset recognition on speech pauses", () => {
-  const source = readFileSync("tools/nemotron-local/dictate.py", "utf8")
-  assert.match(source, /enable_endpoint_detection=False/)
-  assert.doesNotMatch(source, /recognizer\.(?:reset|is_endpoint)\(/)
+test("Nemotron uses the official cache-aware stream without endpoint resets", () => {
+  const backend = readFileSync("tools/nemotron-local/official_streaming.py", "utf8")
+  assert.match(backend, /is_streaming=True/)
+  assert.match(backend, /use_decoder_cache=True/)
+  assert.match(backend, /encoder_cache/)
+  assert.doesNotMatch(backend, /endpoint_detection|is_endpoint|\.reset\(/)
 })
 
-test("Nemotron uses automatic language prompt and preserves punctuation after reset", () => {
+test("Nemotron keeps automatic language and protocol stream options", () => {
   const result = spawnSync(process.env.TEST_PYTHON || "python3", ["-c", `
 import importlib.util
 spec = importlib.util.spec_from_file_location("dictate", "tools/nemotron-local/dictate.py")

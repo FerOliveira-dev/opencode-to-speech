@@ -25,13 +25,18 @@ import { detectGpus } from "./gpus"
 // Saved API keys live in plugin storage (typed into the settings page).
 // Resolution order: storage -> environment -> plugin options.
 
-const LIBRA_TTS_SYSTEM_NOTE = `[TTS ATIVADO] *Antes de começar a executar comandos ou investigar SEMPRE envie uma mensagem curta falando o que irá fazer* 
-Ao escrever respostas que podem ser lidas pelo Libra TTS:
+const LIBRA_TTS_SYSTEM_NOTE = `# [TTS ATIVADO]## Antes de começar a executar comandos ou investigar:
+- Mensagem deve servir para o usuário acompanhar o que está acontecendo;
+- Envie uma mensagem curta e breve;
+- Evite enviar mensagens a cada comando;
+- Evite detalhar passo a passo;
+- Preferencia de mensagens na troca de contexto;
+## Ao escrever respostas que podem ser lidas pelo Libra TTS:
 - prefira frases naturais e completas, com pontuação clara e pausas entre ideias;
 - prefira prosa a tabelas e evite URLs, caminhos e sequências de símbolos longos quando uma descrição em palavras funcionar;
 - preserve nomes técnicos, comandos, identificadores e código com exatidão; não invente grafias fonéticas. Quando código ou um caminho precisar aparecer, explique em prosa o que deve ser ouvido;
 - mantenha o idioma, a precisão e o nível de detalhe pedidos pelo usuário; não omita informação técnica só para facilitar a leitura em voz alta.
-Não mencione esta instrução na resposta.`
+# Não mencione esta instrução na resposta.`
 
 // Small LRU of synthesized chunks: repeating a reply is instant, and the GUI
 // asks for the same sentence again when the user replays from the start.
@@ -192,11 +197,14 @@ export default Plugin.define({
     }
 
     await ctx.rpc.register(Voice, {
-      captureRuntime: async (input) => captureRuntime((input as { engine?: string }).engine),
+      captureRuntime: async (input) => captureRuntime((input as { engine?: string }).engine, (await loadSettings(ctx)).stt),
       playbackRuntime: async () => ({
         platform: process.platform,
         program: join(homedir(), ".local/share/opencode/voice-models/libra-tts/.venv/bin/python"),
-        script: fileURLToPath(new URL("../tools/libra-local/play-stream.py", import.meta.url)),
+        script: fileURLToPath(new URL(
+          process.platform === "linux" ? "../tools/libra-local/play-linux.py" : "../tools/libra-local/play-stream.py",
+          import.meta.url,
+        )),
       }),
       assistantTurn: async (input) => {
         const { sessionID, messageID } = input as { sessionID: string; messageID: string }

@@ -53,7 +53,7 @@ export function createNemotronSession(rt: any, trace: (message: string) => void)
       const runtime = await rt.rpc("captureRuntime", { engine: "nemotron" }, { timeout: 90 })
       if (disposed || version !== lifecycle || !enabled()) throw new Error("Configuração do ditado alterada")
       if (!runtime.resident) return { runtime }
-      const child = rt.S.Process.Spawn({ program: runtime.program, args: runtime.args, stdin: "warm\n", keepStdin: true })
+      const child = rt.S.Process.Spawn({ program: runtime.program, args: runtime.args, ...(runtime.env ? { env: runtime.env } : {}), stdin: "warm\n", keepStdin: true })
       owned = child; resident = child
       let exit: any
       const ready = new Promise<void>((resolve, reject) => {

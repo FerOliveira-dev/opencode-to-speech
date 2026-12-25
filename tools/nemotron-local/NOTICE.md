@@ -1,16 +1,31 @@
 # Nemotron model provenance
 
 Model: NVIDIA Nemotron 3.5 ASR Streaming 0.6B.
-Original model: https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b
+Official checkpoint: `nvidia/nemotron-3.5-asr-streaming-0.6b`
+https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b
+Pinned revision: `ea30d66debe3740a08b573244286791d423d6b3e`.
 Model license: OpenMDW-1.1, https://openmdw.ai/license/1-1/
 The full license accompanies this notice as `LICENSE-OpenMDW-1.1.txt`.
 
-ONNX conversion and int8 quantization: k2-fsa/sherpa-onnx contributors.
-Source: https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
-Package: `sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11.tar.bz2`.
-The archive is mirrored byte-for-byte, including its README and sample audio;
-this project does not claim authorship of the model or conversion.
+These unchanged files come from the official checkpoint at the pinned
+revision. The project distributes them in its `nemotron-model-v1` GitHub
+Release; the 2.55 GB weights file is split into two release assets and
+reassembled and verified by the installer. No third-party conversions or
+quantized ONNX exports are used:
 
-SHA-256: `a81909a1780d84cff16d73c15e13e67d9d81d8839faf14870d507d8499f7a61a`.
-Archive size: 475273363 bytes.
-Runtime: sherpa-onnx 2.0.4, Apache-2.0 (installed separately from PyPI).
+- `config.json`: `62d186fd91f518e00e7867500f1f5819225e8ee95ea3e21b546514bf2048e845`
+- `generation_config.json`: `993e5d4cb74a6fe9d6e7084a76b3313c1446740679be4676570c23b664fdc07e`
+- `processor_config.json`: `ec47870f1091ea4f25539208387b45b902c92d0e3f997a30061ef88f73437ab0`
+- `tokenizer.json`: `3f3d481deb073b64c2082e8c7860d487a3a62774bf4c9e4faac83007e181f246`
+- `tokenizer_config.json`: `5c641c5b3f50702a60082690d27c1ce7fcb5a92c4a624793bcae0f21eda3d6e0`
+- `model.safetensors`: `9eebdd6590289cb3030f310858f3df93256600a800a3e8200c5993d5f967e174`
+
+Runtime: Hugging Face Transformers 5.27.1 (`AutoProcessor` and
+`AutoModelForRNNT`) with PyTorch 2.9.1. The checkpoint runs in `float16` on
+CUDA on Linux and on MPS on Apple Silicon, falling back to `float32` on CPU,
+using the official cache-aware streaming processor options and
+encoder/decoder caches. No sherpa-onnx graphs or third-party FP16 ONNX
+conversions are installed or used.
+
+`validation.wav` is a public French speech sample used only for the offline
+smoke test of the model loader; it is not part of the checkpoint.

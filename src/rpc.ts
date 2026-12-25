@@ -31,6 +31,8 @@ const settings = {
         prompt: { type: "string" },
         temperature: { type: "number" },
         whisperGpu: { type: ["integer", "null"] },
+        nemotronGpu: { type: ["integer", "null"] },
+        nemotronLanguage: { type: "string" },
       },
       additionalProperties: false,
     },
@@ -106,7 +108,7 @@ export const Voice = Rpc.define({
       input: { type: "object", properties: { engine: { type: "string", enum: ["whisper", "nemotron"] } }, additionalProperties: false },
       output: {
         type: "object",
-        properties: { program: { type: "string" }, args: { type: "array", items: { type: "string" } }, resident: { type: "boolean" }, revision: { type: "string" } },
+        properties: { program: { type: "string" }, args: { type: "array", items: { type: "string" } }, env: { type: "object", additionalProperties: { type: "string" } }, resident: { type: "boolean" }, revision: { type: "string" } },
         required: ["program", "args"], additionalProperties: false,
       },
     },

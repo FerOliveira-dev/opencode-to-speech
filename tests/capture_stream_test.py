@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1] / "tools/nemotron-local"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 
 def load(name):
@@ -138,22 +140,33 @@ class ContinuousCaptureTest(unittest.TestCase):
             def __truediv__(self, _divisor): return self
 
         class Stream:
-            def __init__(self): self.options = {}; self.received = []
+            def __init__(self): self.options = {}; self.received = []; self.finished = False; self.drained = False
             def set_option(self, key, value): self.options[key] = value
             def get_option(self, key): return self.options[key]
             def accept_waveform(self, rate, samples):
                 self.received.append(samples.pcm)
                 self.rate = rate
-            def input_finished(self): raise AssertionError("resident stop must not drain a recorded file")
+            def input_finished(self): self.finished = True
 
         class Recognizer:
-            def __init__(self): self.opens = 0; self.stream = None; self.pending = False
+            def __init__(self):
+                self.opens = 0
+                self.stream = None
+                self.pending = False
+                self.offline_calls = []
             def create_stream(self):
                 self.opens += 1; self.stream = Stream(); return self.stream
-            def is_ready(self, stream): return len(stream.received) > getattr(self, "decoded", 0)
-            def decode_stream(self, stream): self.decoded = len(stream.received)
+            def is_ready(self, stream):
+                return len(stream.received) > getattr(self, "decoded", 0) or (stream.finished and not stream.drained)
+            def decode_stream(self, stream):
+                self.decoded = len(stream.received)
+                if stream.finished: stream.drained = True
             def get_result_all(self, stream):
-                return types.SimpleNamespace(text=f"Fala {len(stream.received)}.", tokens=["Fala", "."])
+                return types.SimpleNamespace(
+                    text=f"Fala {len(stream.received)}. <pt-PT>", tokens=["Fala", ".", "<pt-PT>"])
+            def transcribe_offline(self, pcm, rate, language):
+                self.offline_calls.append((pcm, rate, language))
+                return "Fala 2, oficial."
 
         recognizer = Recognizer()
         test = self
@@ -172,13 +185,21 @@ class ContinuousCaptureTest(unittest.TestCase):
                 control["stop"]()
 
         numpy = types.SimpleNamespace(frombuffer=lambda data, dtype: Samples(data), float32="float32")
-        with patch.dict(sys.modules, {"numpy": numpy, "microphone": types.SimpleNamespace(Microphone=LiveMicrophone)}), patch.object(dictate, "emit", side_effect=events.append), patch.object(dictate, "log_punctuation"):
+        with patch.dict(sys.modules, {"numpy": numpy, "microphone": types.SimpleNamespace(Microphone=LiveMicrophone)}), patch.object(dictate, "emit", side_effect=events.append):
             dictate.recognize(recognizer, control)
         self.assertEqual(recognizer.opens, 1)
         self.assertEqual(recognizer.stream.received, sent)
+        self.assertTrue(recognizer.stream.finished)
         self.assertEqual(recognizer.stream.options, {"language": "auto", "keep_leading_punct": "1"})
-        self.assertTrue(all(not event["final"] for event in events if event["event"] == "transcript"))
+        self.assertEqual(recognizer.offline_calls, [(b"\x01\x00\x02\x00\x03\x00", 48000, "auto")])
+        self.assertEqual(events[-1], {"event": "transcript", "confirmed": "Fala 2, oficial.", "partial": "", "final": True})
+        self.assertTrue(any(not event["final"] for event in events if event["event"] == "transcript"))
         self.assertIsNone(control["stop"])
+
+    def test_language_tags_are_removed_without_touching_dictated_text(self):
+        self.assertEqual(
+            dictate.clean_transcript("Bom dia, tudo bem? <pt-PT>  Tudo certo <en-US>"),
+            "Bom dia, tudo bem? Tudo certo")
 
 
 if __name__ == "__main__":

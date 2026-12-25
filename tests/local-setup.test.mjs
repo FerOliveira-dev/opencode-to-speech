@@ -48,18 +48,43 @@ test("setup status only marks models ready when every required local file is non
   }
 })
 
-test("Nemotron setup status requires its isolated Python and all four model files", () => {
+test("Nemotron setup status requires its isolated Python and the official checkpoint files", () => {
   const root = mkdtempSync(join(tmpdir(), "voice-nemotron-status-"))
   try {
-    const model = join(root, "nemotron/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11")
+    const cuda = process.platform === "linux"
+    const model = join(root, "nemotron", "nemotron-3.5-asr-streaming-0.6b")
+    const capture = join(root, "nemotron/capture.json")
     assert.equal(setupStatus(root).nemotronReady, false)
-    for (const file of [join(root, "nemotron/.venv/bin/python"), join(root, "nemotron/capture.json"), ...["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"].map(name => join(model, name))]) {
+    mkdirSync(join(capture, ".."), { recursive: true })
+    const readyMetadata = {
+      cuda,
+      runtime: "transformers",
+      model: "nemotron-3.5-asr-streaming-0.6b",
+    }
+    writeFileSync(capture, JSON.stringify(readyMetadata))
+    const modelFiles = ["config.json", "generation_config.json", "processor_config.json",
+      "tokenizer.json", "tokenizer_config.json", "model.safetensors"]
+    const requiredFiles = [
+      ...modelFiles.map(name => join(model, name)),
+    ]
+    for (const file of [join(root, "nemotron/.venv/bin/python"), ...requiredFiles]) {
       mkdirSync(join(file, ".."), { recursive: true })
       writeFileSync(file, "fixture")
     }
     assert.equal(setupStatus(root).nemotronReady, true)
-    writeFileSync(join(model, "tokens.txt"), "")
+    const emptyFile = join(model, modelFiles[modelFiles.length - 1])
+    writeFileSync(emptyFile, "")
     assert.equal(setupStatus(root).nemotronReady, false)
+    writeFileSync(emptyFile, "fixture")
+    assert.equal(setupStatus(root).nemotronReady, true)
+    if (cuda) {
+      writeFileSync(capture, JSON.stringify({ cuda: false }))
+      assert.equal(setupStatus(root).nemotronReady, false)
+      writeFileSync(capture, "invalid")
+      assert.equal(setupStatus(root).nemotronReady, false)
+      writeFileSync(capture, JSON.stringify(readyMetadata))
+      assert.equal(setupStatus(root).nemotronReady, true)
+    }
     assert.equal(setupStatus(root).whisperReady, false)
   } finally {
     rmSync(root, { recursive: true, force: true })

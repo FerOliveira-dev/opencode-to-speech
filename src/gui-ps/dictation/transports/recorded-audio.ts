@@ -112,12 +112,17 @@ export function createRecordedAudio(rt: Runtime): Dictation {
     state.target = key
     state.error = ""
     state.pending = null
+    // Hold read-aloud before asking the host to open the microphone. The
+    // permission/start request can remain pending while an existing reading
+    // continues to play.
+    rt.hold(true)
     rt.refresh()
     let handle: any = null
     try {
       handle = await S.Audio.StartCaptureAsync({ format: "wav", sampleRate: 16000, channels: 1, maxSeconds: 600 })
     } catch (error) {
       state.phase = "idle"
+      rt.hold(false)
       rt.toastError(`Não foi possível iniciar a gravação: ${errorMessage(error)}`)
       rt.refresh()
       return
@@ -132,6 +137,7 @@ export function createRecordedAudio(rt: Runtime): Dictation {
     }
     if (!handle) {
       state.phase = "idle"
+      rt.hold(false)
       rt.toastError("Não foi possível acessar o microfone")
       rt.refresh()
       return
@@ -155,7 +161,6 @@ export function createRecordedAudio(rt: Runtime): Dictation {
     state.startedAt = Date.now()
     state.level = 0
     if (target() === key) S.Composer.Focus()
-    rt.hold(true)
     tick()
     rt.refresh()
     // Adding native composer actions can rebuild the draft editor. Focus only

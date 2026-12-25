@@ -1,9 +1,41 @@
 """Native-host supervised, local streaming dictation with automatic language."""
 import json
+import re
 import sys
 import threading
+from pathlib import Path
+
+_LOCAL_MODULES = str(Path(__file__).resolve().parent)
+if _LOCAL_MODULES not in sys.path:
+    sys.path.insert(0, _LOCAL_MODULES)
+
+LANGUAGE_TAG = re.compile(r"<[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,4})?>")
+
+
+def clean_transcript(text):
+    """Remove language tags and normalize whitespace in model output."""
+    cleaned = LANGUAGE_TAG.sub("", str(text or ""))
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 _output_lock = threading.Lock()
+
+
+# NVIDIA cuDNN's libraries depend on each other; load dependencies first so
+# PyTorch can resolve them without relying on the host LD_LIBRARY_PATH.
+NVIDIA_LIBRARY_PATTERNS = (
+    "cuda_nvrtc/lib/libnvrtc-builtins.so*",
+    "cuda_nvrtc/lib/libnvrtc.so*",
+    "nvjitlink/lib/libnvJitLink.so*",
+    "cuda_runtime/lib/libcudart.so*",
+    "cublas/lib/libcublasLt.so*",
+    "cublas/lib/libcublas.so*",
+    "curand/lib/libcurand.so*",
+    "cufft/lib/libcufft.so*",
+    "cudnn/lib/libcudnn*.so*",
+)
+CUDA_LIBRARY_MARKERS = (
+    "libcudart.so", "libcublas.so", "libcublasLt.so", "libc10_cuda.so",
+)
 
 
 def emit(event):
@@ -11,57 +43,84 @@ def emit(event):
         print(json.dumps(event, ensure_ascii=False), flush=True)
 
 
+def configure_cuda_libraries():
+    if not sys.platform.startswith("linux"):
+        return
+    import ctypes
+    from pathlib import Path
+    site = Path(sys.prefix) / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+    root = site / "nvidia"
+    loaded = set()
+    for pattern in NVIDIA_LIBRARY_PATTERNS:
+        for library in sorted(path for path in root.glob(pattern) if path.is_file()):
+            target = library.resolve()
+            if target in loaded:
+                continue
+            loaded.add(target)
+            try:
+                ctypes.CDLL(str(target), mode=ctypes.RTLD_GLOBAL)
+            except OSError as error:
+                raise RuntimeError(
+                    f"Não foi possível carregar a biblioteca CUDA do Nemotron ({library.name}): {error}") from error
+    for required in ("cuda_runtime/lib/libcudart.so*", "cublas/lib/libcublas.so*", "cublas/lib/libcublasLt.so*"):
+        if not any(path.is_file() for path in root.glob(required)):
+            raise RuntimeError(
+                "Bibliotecas CUDA do Nemotron ausentes no ambiente isolado. "
+                "Reinstale o Nemotron pelo setup; fallback para CPU não será aceito.")
+
+
+def require_cuda():
+    import ctypes
+    from pathlib import Path
+    try:
+        maps = Path("/proc/self/maps").read_text()
+    except OSError as error:
+        raise RuntimeError("Não foi possível confirmar o uso de CUDA pelo Nemotron.") from error
+    missing = [marker for marker in CUDA_LIBRARY_MARKERS if marker not in maps]
+    if missing:
+        raise RuntimeError(
+            "O Nemotron não carregou o provedor CUDA (faltam: " + ", ".join(missing) + "). "
+            "Fallback para CPU não será aceito; reinstale com CUDA e confira o driver NVIDIA.")
+    try:
+        cuda = ctypes.CDLL("libcuda.so.1")
+    except OSError as error:
+        raise RuntimeError("Driver CUDA indisponível para validar o contexto do Nemotron.") from error
+    context = ctypes.c_void_p()
+    context_rc = cuda.cuCtxGetCurrent(ctypes.byref(context))
+    flags = ctypes.c_uint()
+    active = ctypes.c_int()
+    primary_rc = cuda.cuDevicePrimaryCtxGetState(ctypes.c_int(0), ctypes.byref(flags), ctypes.byref(active))
+    if context_rc != 0 or not context.value or primary_rc != 0 or not active.value:
+        raise RuntimeError(
+            "O Nemotron não inicializou um contexto CUDA ativo; fallback para CPU não será aceito. "
+            "Confira o driver e o dispositivo NVIDIA selecionado.")
+
+
 def load(model):
     emit({"event": "loading"})
-    import numpy as np
-    import sherpa_onnx
-    from pathlib import Path
-    model = Path(model)
-    recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(
-        encoder=str(model / "encoder.int8.onnx"),
-        decoder=str(model / "decoder.int8.onnx"),
-        joiner=str(model / "joiner.int8.onnx"), tokens=str(model / "tokens.txt"),
-        num_threads=4, enable_endpoint_detection=False)
+    if sys.platform.startswith("linux"):
+        configure_cuda_libraries()
+    from official_streaming import load as load_official
+    recognizer = load_official(model)
+    if sys.platform.startswith("linux"):
+        require_cuda()
     return recognizer
 
 
-def configure_stream(stream):
-    # The installed model's forced pt-BR prompt suppresses punctuation on
-    # paired Portuguese samples; auto restores marks with the same graphs.
-    stream.set_option("language", "auto")
-    # Preserve delayed punctuation emitted at the start of a new segment.
+def configure_stream(stream, language="auto"):
+    stream.set_option("language", language)
+    # Kept for protocol compatibility; language tags are stripped by
+    # clean_transcript because they are metadata, never dictated text.
     stream.set_option("keep_leading_punct", "1")
 
 
-def log_punctuation(data):
-    # Local diagnostics contain counts and runtime identity, never speech text.
-    from datetime import datetime, timezone
-    from pathlib import Path
-    import os
-    try:
-        path = Path.home() / ".local/share/opencode/log/nemotron-punctuation.log"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a") as log:
-            log.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(),
-                                  "pid": os.getpid(), **data}) + "\n")
-    except OSError:
-        pass
-
-
-def recognize(recognizer, control=None):
+def recognize(recognizer, control=None, language="auto"):
     import numpy as np
     from microphone import Microphone
     stream = recognizer.create_stream()
-    configure_stream(stream)
-    counts = {"periods": 0, "commas": 0, "questions": 0}
-    removed = 0
-    updates = 0
+    configure_stream(stream, language)
     last_text = ""
-    endpoints = 0
-    raw_linebreaks = 0
-    stripped_linebreaks = 0
-    log_punctuation({"event": "capture-start", "language": stream.get_option("language"),
-                     "keep_leading_punct": stream.get_option("keep_leading_punct")})
+    captured_audio = bytearray()
     stopped = threading.Event()
     command_thread = None
     def stop_capture():
@@ -81,21 +140,13 @@ def recognize(recognizer, control=None):
         if control is None:
             command_thread = threading.Thread(target=commands, daemon=True)
             command_thread.start()
-        def publish(final=False):
-            nonlocal updates, last_text, removed, raw_linebreaks, stripped_linebreaks
+        def publish(final=False, final_text=None):
+            nonlocal last_text
             raw = recognizer.get_result_all(stream)
-            partial = raw.text.strip()
+            partial = clean_transcript(raw.text if final_text is None else final_text)
             if not final and partial == last_text:
                 return
             last_text = partial
-            raw_break_count = raw.text.count("\n") + raw.text.count("\r")
-            raw_linebreaks = max(raw_linebreaks, raw_break_count)
-            stripped_linebreaks = max(stripped_linebreaks, raw_break_count - partial.count("\n") - partial.count("\r"))
-            updates += 1
-            token_text = "".join(raw.tokens)
-            removed += max(0, sum(token_text.count(mark) - partial.count(mark) for mark in ".,?"))
-            for name, mark in (("periods", "."), ("commas", ","), ("questions", "?")):
-                counts[name] = max(counts[name], token_text.count(mark))
             emit({"event": "transcript", "confirmed": partial if final else "",
                   "partial": "" if final else partial, "final": final})
 
@@ -110,24 +161,29 @@ def recognize(recognizer, control=None):
                 if stopped.is_set():
                     break
                 samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+                captured_audio.extend(pcm)
                 stream.accept_waveform(microphone.rate, samples)
                 while recognizer.is_ready(stream) and not stopped.is_set():
                     recognizer.decode_stream(stream)
                 if stopped.is_set():
                     break
                 publish()
-            if control is None:
-                stream.accept_waveform(microphone.rate, np.zeros(int(microphone.rate * 0.66), dtype=np.float32))
-                stream.input_finished()
-                while recognizer.is_ready(stream):
-                    recognizer.decode_stream(stream)
-                publish(final=True)
+            # First drain the live stream, then run the official checkpoint on
+            # the complete in-memory utterance. Its offline decoder restores
+            # native punctuation and capitalization without another model.
+            stream.input_finished()
+            while recognizer.is_ready(stream):
+                recognizer.decode_stream(stream)
+            final_text = None
+            try:
+                offline_text = recognizer.transcribe_offline(
+                    bytes(captured_audio), microphone.rate, stream.get_option("language"))
+                if clean_transcript(offline_text):
+                    final_text = offline_text
+            except Exception:
+                pass
+            publish(final=True, final_text=final_text)
     finally:
-        log_punctuation({"event": "capture-end", "updates": updates, "endpoints": endpoints,
-                         "maximum_token_counts": counts, "removed_marks": removed,
-                         "maximum_raw_linebreaks": raw_linebreaks,
-                         "maximum_stripped_linebreaks": stripped_linebreaks,
-                         "stopped_before_final": stopped.is_set()})
         if control is not None:
             with control["lock"]:
                 control["stop"] = None
@@ -139,6 +195,7 @@ def recognize(recognizer, control=None):
 if __name__ == "__main__":
     try:
         model = sys.argv[1]
+        language = sys.argv[2] if len(sys.argv) > 2 else "auto"
         command = sys.stdin.readline().strip()
         if command == "warm":
             import queue
@@ -182,13 +239,13 @@ if __name__ == "__main__":
                     with control["lock"]:
                         control["busy"] = True
                     try:
-                        recognize(recognizer, control)
+                        recognize(recognizer, control, language)
                     finally:
                         with control["lock"]:
                             control["busy"] = False
                     emit({"event": "ready"})
         elif command == "start":
-            recognize(load(model))
+            recognize(load(model), language=language)
     except Exception as error:
         emit({"event": "error", "message": str(error)})
         sys.exit(1)
