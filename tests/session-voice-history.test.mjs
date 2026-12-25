@@ -1,32 +1,140 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createSessionVoiceHistory, selectVoiceHistory, latestVoiceAnchor } from "../src/gui-ps/session-voice-history.ts"
+import { createSessionVoiceHistory, selectVoiceHistory, sessionVoiceArchive } from "../src/gui-ps/session-voice-history.ts"
 import { createVoiceDirector } from "../src/gui-ps/voice-director.ts"
+import { parseVoiceBufferMetadata, voiceEntryMetadata } from "../src/conversation-timeline.ts"
 
-test("metadata migration and concurrent writes preserve full history without starting agent", async () => {
-  let metadata = { anotherPlugin: { enabled: true } }
+function serverFixture(options = {}) {
   const requests = []
+  const inbox = options.inbox || []
+  const durable = options.durable || []
+  const session = options.session || { metadata: { unrelated: "preserved" } }
   const S = {
     System: { RandomId: () => "random" },
     Server: { async RequestAsync(method, url, body) {
       requests.push({ method, url, body })
-      if (method === "GET") return { ok: true, json: { data: { metadata } } }
-      assert.equal(method, "PATCH")
-      metadata = body.metadata
-      return { ok: true }
+      if (method === "GET" && url === "/session/bound/context") {
+        if (options.failContext) return { ok: false }
+        return { ok: true, json: { data: [...durable, ...(options.context || [])] } }
+      }
+      if (method === "GET" && url === "/session/bound/inbox") {
+        return { ok: true, json: { data: inbox } }
+      }
+      if (method === "PATCH" && url === "/session/bound") {
+        if (options.failWriteOnce) {
+          options.failWriteOnce = false
+          return { ok: false }
+        }
+        session.metadata = body.metadata
+        return { ok: true, json: { data: session } }
+      }
+      if (method === "GET" && url === "/session/bound") {
+        return { ok: true, json: { data: session } }
+      }
+      return { ok: true, json: { data: {} } }
     } },
   }
-  const legacy = Array.from({ length: 30 }, (_, i) => ({ role: "user", text: `fala ${i}` }))
-  const store = createSessionVoiceHistory(S, "/session/bound", {})
-  assert.equal((await store.load(async () => legacy)).length, 30)
-  await Promise.all([store.append("user", "pergunta"), store.append("voice", "resposta")])
-  const reopened = createSessionVoiceHistory(S, "/session/bound", {})
-  const restored = await reopened.load(() => { throw new Error("must not use plugin storage again") })
-  assert.equal(restored.length, 32)
-  assert.equal(restored.at(-1).text, "resposta")
-  assert.deepEqual(metadata.anotherPlugin, { enabled: true })
-  assert.ok(requests.every(r => r.url === "/session/bound"))
-  assert.equal(new Set(restored.slice(-2).map(e => e.id)).size, 2)
+  return { S, requests, inbox, durable, session }
+}
+
+test("voice history loads durable, pending and transient buffered turns without running the agent", async () => {
+  const session = { metadata: {
+    unrelated: "preserved",
+    opencodeToSpeechVoicePending: { version: 1, entries: [
+      { id: "msg_buffer", role: "user", text: "Pergunta recente." },
+      { id: "msg_durable_2", role: "voice", text: "Resposta antiga." },
+    ] },
+  } }
+  const { S, requests } = serverFixture({
+    session,
+    durable: [
+      { id: "msg_durable_1", type: "synthetic", text: "Pergunta antiga.", metadata: voiceEntryMetadata("user") },
+      { id: "msg_durable_2", type: "synthetic", text: "Resposta antiga.", metadata: voiceEntryMetadata("voice") },
+      { id: "msg_other", type: "synthetic", text: "Outro aviso.", metadata: { source: "goal" } },
+      { id: "msg_chat", type: "user", text: "Mensagem do chat." },
+    ],
+    inbox: [
+      { id: "msg_pending", type: "synthetic", payload: { text: "Pergunta pendente.", metadata: voiceEntryMetadata("user") } },
+      { id: "msg_durable_2", type: "synthetic", payload: { text: "Resposta antiga.", metadata: voiceEntryMetadata("voice") } },
+      { id: "msg_other_inbox", type: "synthetic", payload: { text: "Outro.", metadata: { source: "goal" } } },
+    ],
+  })
+  const store = createSessionVoiceHistory(S, "/session/bound", {}, "bound")
+  const restored = await store.load()
+  assert.deepEqual(restored.map(entry => [entry.role, entry.text]), [
+    ["user", "Pergunta antiga."],
+    ["voice", "Resposta antiga."],
+    ["user", "Pergunta pendente."],
+    ["user", "Pergunta recente."],
+  ])
+  assert.ok(requests.every(request => request.method === "GET"))
+})
+
+test("appending a voice turn buffers it in session metadata without pending timeline notices", async () => {
+  const { S, requests, session } = serverFixture()
+  const store = createSessionVoiceHistory(S, "/session/bound", { timeout: 15 }, "bound")
+  await Promise.all([store.append("user", "Pergunta"), store.append("voice", "Resposta")])
+  assert.equal(requests.some(request => request.method === "POST"), false)
+  const patches = requests.filter(request => request.method === "PATCH")
+  assert.equal(patches.length, 2)
+  assert.ok(patches.every(request => request.url === "/session/bound"))
+  assert.equal(session.metadata.unrelated, "preserved")
+  const buffered = parseVoiceBufferMetadata(session.metadata)
+  assert.deepEqual(buffered.map(entry => [entry.role, entry.text]), [
+    ["user", "Pergunta"],
+    ["voice", "Resposta"],
+  ])
+  assert.ok(buffered.every(entry => entry.id.startsWith("msg_voice_")))
+  const reopened = createSessionVoiceHistory(S, "/session/bound", { timeout: 15 }, "bound")
+  assert.deepEqual((await reopened.load()).map(entry => [entry.role, entry.text]), [
+    ["user", "Pergunta"],
+    ["voice", "Resposta"],
+  ])
+})
+
+test("failed buffer write surfaces and does not block following utterances", async () => {
+  const { S, session } = serverFixture({ failWriteOnce: true })
+  const store = createSessionVoiceHistory(S, "/session/bound", {}, "bound")
+  await assert.rejects(store.append("user", "primeira"))
+  await store.append("user", "segunda")
+  assert.deepEqual(parseVoiceBufferMetadata(session.metadata).map(item => item.text), ["segunda"])
+})
+
+test("legacy session metadata migrates once into the transient voice buffer", async () => {
+  const session = { metadata: {
+    unrelated: "preserved",
+    opencodeToSpeechVoice: { version: 1, anchorMessageID: "answer", entries: [
+      { role: "user", text: "Fala antiga." },
+      { role: "voice", text: "Resposta antiga." },
+    ] },
+  } }
+  const { S, requests } = serverFixture({ session })
+  const first = createSessionVoiceHistory(S, "/session/bound", {}, "bound")
+  assert.deepEqual((await first.load()).map(entry => [entry.role, entry.text]), [
+    ["user", "Fala antiga."],
+    ["voice", "Resposta antiga."],
+  ])
+  const patches = requests.filter(request => request.method === "PATCH")
+  assert.equal(patches.length, 1)
+  assert.equal(requests.some(request => request.method === "POST"), false)
+  const buffered = parseVoiceBufferMetadata(session.metadata)
+  assert.equal(buffered.length, 2)
+  assert.ok(buffered.every(entry => entry.id.startsWith("msg_voice_")))
+  assert.equal(session.metadata.opencodeToSpeechVoice, undefined, "legacy archive is replaced by the buffer")
+  assert.equal(session.metadata.unrelated, "preserved")
+  const second = createSessionVoiceHistory(S, "/session/bound", {}, "bound")
+  assert.equal((await second.load()).length, 2)
+  assert.equal(requests.filter(request => request.method === "PATCH").length, 1)
+})
+
+test("legacy plugin storage is used only when no timeline or metadata history exists", async () => {
+  const { S, requests, session } = serverFixture()
+  const legacy = async () => [{ role: "user", text: "Do armazenamento antigo." }]
+  const store = createSessionVoiceHistory(S, "/session/bound", {}, "bound", legacy)
+  assert.deepEqual((await store.load()).map(entry => entry.text), ["Do armazenamento antigo."])
+  const patches = requests.filter(request => request.method === "PATCH")
+  assert.equal(patches.length, 1)
+  assert.equal(parseVoiceBufferMetadata(session.metadata)[0].text, "Do armazenamento antigo.")
 })
 
 test("voice retains exchanges beyond twelve entries, including after restoration", async () => {
@@ -108,23 +216,7 @@ test("recent spoken topic remains explicit when session context contains an olde
   assert.match(instructions, /Não substitua o último assunto falado por uma tarefa antiga/)
 })
 
-test("transcript keeps its native message anchor after new chat messages arrive", async () => {
-  let anchor = "original-answer"
-  let metadata = { opencodeToSpeechVoice: { version: 1, entries: [{ role: "user", text: "Anterior." }] } }
-  const S = {
-    System: { RandomId: () => "id" },
-    Timeline: { Turns: () => [{ role: "assistant", messageId: anchor }] },
-    Server: { async RequestAsync(method, _url, body) {
-      if (method === "GET") return { ok: true, json: { data: { metadata } } }
-      assert.equal(method, "PATCH")
-      metadata = body.metadata
-      return { ok: true }
-    } },
-  }
-  const store = createSessionVoiceHistory(S, "/session", {}, () => latestVoiceAnchor(S, "session"))
-  await store.load(() => { assert.fail("already saved") })
-  assert.equal(metadata.opencodeToSpeechVoice.anchorMessageID, "original-answer")
-  anchor = "new-answer"
-  await store.append("voice", "Nova resposta.")
-  assert.equal(metadata.opencodeToSpeechVoice.anchorMessageID, "original-answer")
+test("legacy archive parsing still validates unknown formats", () => {
+  assert.deepEqual(sessionVoiceArchive({}).entries, [])
+  assert.throws(() => sessionVoiceArchive({ opencodeToSpeechVoice: { version: 9, entries: [] } }), /formato desconhecido/)
 })

@@ -3574,6 +3574,79 @@ async function loadConversationModels(S) {
   throw lastError instanceof Error ? lastError : new Error("N\xE3o foi poss\xEDvel carregar os modelos da conversa por voz.");
 }
 
+// src/conversation-timeline.ts
+var VOICE_TIMELINE_SOURCE = "opencode-to-speech";
+var VOICE_TIMELINE_CONVERSATION = "voice";
+var VOICE_TIMELINE_VERSION = 1;
+var VOICE_BUFFER_KEY = "opencodeToSpeechVoicePending";
+var VOICE_BUFFER_VERSION = 1;
+var ROLES = ["user", "voice", "agent"];
+function voiceConversationRole(value) {
+  return typeof value === "string" && ROLES.includes(value) ? value : void 0;
+}
+function isVoiceTimelineMetadata(metadata) {
+  if (!metadata || typeof metadata !== "object") return false;
+  const value = metadata;
+  return value.source === VOICE_TIMELINE_SOURCE && value.conversation === VOICE_TIMELINE_CONVERSATION && value.version === VOICE_TIMELINE_VERSION;
+}
+function voiceEntryRoleFromMetadata(metadata) {
+  if (!isVoiceTimelineMetadata(metadata)) return void 0;
+  return voiceConversationRole(metadata.role);
+}
+function parseVoiceTimelineMessage(message) {
+  if (!message || typeof message !== "object" || message.type !== "synthetic") return void 0;
+  const role = voiceEntryRoleFromMetadata(message.metadata);
+  const text = typeof message.text === "string" ? message.text : "";
+  if (!role || !text.trim()) return void 0;
+  return { role, text, ...typeof message.id === "string" ? { id: message.id } : {} };
+}
+function parseVoiceInboxItem(item) {
+  if (!item || typeof item !== "object" || item.type !== "synthetic") return void 0;
+  const payload = item.payload && typeof item.payload === "object" ? item.payload : {};
+  const role = voiceEntryRoleFromMetadata(payload.metadata);
+  const text = typeof payload.text === "string" ? payload.text : "";
+  if (!role || !text.trim()) return void 0;
+  return { role, text, ...typeof item.id === "string" ? { id: item.id } : {} };
+}
+function parseVoiceBufferMetadata(metadata) {
+  if (!metadata || typeof metadata !== "object") return [];
+  const stored = metadata[VOICE_BUFFER_KEY];
+  if (!stored || typeof stored !== "object") return [];
+  const value = stored;
+  if (value.version !== VOICE_BUFFER_VERSION || !Array.isArray(value.entries)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const entries = [];
+  for (const item of value.entries) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item;
+    const role = voiceConversationRole(entry.role);
+    const text = typeof entry.text === "string" ? entry.text : "";
+    const id = typeof entry.id === "string" ? entry.id : "";
+    const at = typeof entry.at === "number" && Number.isFinite(entry.at) && entry.at > 0 ? entry.at : void 0;
+    if (!role || !text.trim() || !id || seen.has(id)) continue;
+    seen.add(id);
+    entries.push({ id, role, text, ...at ? { at } : {} });
+  }
+  return entries;
+}
+function metadataWithVoiceBuffer(metadata, entries) {
+  const base = metadata && typeof metadata === "object" && !Array.isArray(metadata) ? { ...metadata } : {};
+  if (!entries.length) {
+    delete base[VOICE_BUFFER_KEY];
+    return base;
+  }
+  base[VOICE_BUFFER_KEY] = {
+    version: VOICE_BUFFER_VERSION,
+    entries: entries.map((entry) => ({
+      id: entry.id,
+      role: entry.role,
+      text: entry.text,
+      ...entry.at ? { at: entry.at } : {}
+    }))
+  };
+  return base;
+}
+
 // src/gui-ps/session-voice-history.ts
 var KEY = "opencodeToSpeechVoice";
 var valid = (value) => value && ["user", "voice", "agent"].includes(value.role) && typeof value.text === "string";
@@ -3596,45 +3669,115 @@ function latestVoiceAnchor(S, sessionID) {
     return "";
   }
 }
-function createSessionVoiceHistory(S, url, opts, getAnchor) {
+function uniqueEntries(entries) {
+  const seen = /* @__PURE__ */ new Set();
+  const kept = [];
+  for (const entry of entries) {
+    const key = entry.id ? `id:${entry.id}` : `text:${entry.role}\0${entry.text}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push(entry);
+  }
+  return kept;
+}
+function legacyEntryID(sessionID, index) {
+  const clean = sessionID.replace(/[^A-Za-z0-9_]/g, "_");
+  return `msg_voice_${clean}_${index}`;
+}
+function createSessionVoiceHistory(S, url, opts, sessionID, legacy) {
   let sequence = 0;
   let pending = Promise.resolve();
-  async function read() {
+  const nextID = () => `msg_voice_${S.System.RandomId()}_${++sequence}`;
+  async function readSession() {
     const response = await S.Server.RequestAsync("GET", url, void 0, opts);
-    if (!response?.ok || !response.json?.data) throw new Error("N\xE3o foi poss\xEDvel ler o hist\xF3rico de voz da sess\xE3o.");
-    const metadata = response.json.data.metadata || {};
-    return { metadata, ...sessionVoiceArchive(metadata) };
+    if (!response?.ok || !response.json?.data) {
+      throw new Error("N\xE3o foi poss\xEDvel ler a conversa por voz da sess\xE3o.");
+    }
+    return response.json.data;
   }
-  async function write(metadata, entries) {
+  async function writeMetadata(metadata, entries, stripLegacy = false) {
+    const base = metadata && typeof metadata === "object" && !Array.isArray(metadata) ? { ...metadata } : {};
+    if (stripLegacy) delete base[KEY];
     const response = await S.Server.RequestAsync("PATCH", url, {
-      metadata: { ...metadata, [KEY]: {
-        ...metadata[KEY],
-        version: 1,
-        entries,
-        anchorMessageID: sessionVoiceArchive(metadata).anchorMessageID || getAnchor?.() || ""
-      } }
+      metadata: metadataWithVoiceBuffer(base, entries)
     }, opts);
-    if (!response?.ok) throw new Error("N\xE3o foi poss\xEDvel salvar a conversa por voz na sess\xE3o.");
+    if (!response?.ok) {
+      throw new Error("N\xE3o foi poss\xEDvel registrar a fala da conversa por voz na sess\xE3o.");
+    }
+  }
+  async function readDurable() {
+    const response = await S.Server.RequestAsync("GET", `${url}/context`, void 0, opts);
+    if (!response?.ok || !Array.isArray(response.json?.data)) {
+      throw new Error("N\xE3o foi poss\xEDvel ler a conversa por voz da sess\xE3o.");
+    }
+    return response.json.data.flatMap((message) => {
+      const entry = parseVoiceTimelineMessage(message);
+      return entry ? [entry] : [];
+    });
+  }
+  async function readPending() {
+    const response = await S.Server.RequestAsync("GET", `${url}/inbox`, void 0, opts);
+    if (!response?.ok || !Array.isArray(response.json?.data)) return [];
+    return response.json.data.flatMap((item) => {
+      const entry = parseVoiceInboxItem(item);
+      return entry ? [entry] : [];
+    });
+  }
+  async function readLegacy(metadata) {
+    const entries = sessionVoiceArchive(metadata).entries;
+    if (entries.length) return entries;
+    if (!legacy) return [];
+    try {
+      return await legacy();
+    } catch {
+      return [];
+    }
+  }
+  async function migrateLegacy(metadata, entries) {
+    const migrated = [];
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index];
+      const role = voiceConversationRole(entry?.role);
+      const text = typeof entry?.text === "string" ? entry.text : "";
+      if (!role || !text.trim()) continue;
+      migrated.push({ id: legacyEntryID(sessionID, index), role, text });
+    }
+    if (migrated.length) await writeMetadata(metadata, migrated, true);
+    return migrated;
   }
   return {
-    async load(legacy) {
-      await pending;
-      const state = await read();
-      if (state.exists) {
-        if (!state.anchorMessageID && getAnchor?.()) await write(state.metadata, state.entries);
-        return state.entries;
-      }
-      const entries = (await legacy()).filter(valid);
-      await write(state.metadata, entries);
+    async load() {
+      await pending.catch(() => {
+      });
+      const [durable, pendingItems, info] = await Promise.all([
+        readDurable(),
+        readPending(),
+        readSession()
+      ]);
+      const metadata = info?.metadata;
+      let entries = uniqueEntries([
+        ...durable,
+        ...pendingItems,
+        ...parseVoiceBufferMetadata(metadata)
+      ]);
+      if (entries.length) return entries;
+      const legacyEntries = await readLegacy(metadata);
+      if (!legacyEntries.length) return [];
+      entries = await migrateLegacy(metadata, legacyEntries);
       return entries;
     },
     append(role, text) {
-      if (!valid({ role, text }) || !text.trim()) return Promise.resolve();
-      const entry = { role, text, id: `voice_${S.System.RandomId()}_${++sequence}`, at: (/* @__PURE__ */ new Date()).toISOString() };
+      const value = voiceConversationRole(role);
+      if (!value || !text?.trim()) return Promise.resolve();
+      const id = nextID();
+      const at = Date.now();
       const operation = pending.catch(() => {
       }).then(async () => {
-        const state = await read();
-        await write(state.metadata, [...state.entries, entry]);
+        const info = await readSession();
+        const metadata = info?.metadata;
+        const entries = parseVoiceBufferMetadata(metadata);
+        if (!entries.some((entry) => entry.id === id)) entries.push({ id, role: value, text, at });
+        await writeMetadata(metadata, entries);
       });
       pending = operation;
       return operation;
@@ -3899,6 +4042,7 @@ function voiceSessionContext(messages, budget = 2e4) {
   };
   for (const [index, message] of messages.entries()) {
     if (!message || typeof message !== "object") continue;
+    if (message.type === "synthetic" && isVoiceTimelineMetadata(message.metadata)) continue;
     const messageTextLimit = index === latestAnswer ? 8e3 : textLimit;
     let text = short(message.text, messageTextLimit) || short(message.summary, compact ? 6e3 : 8e3);
     const tools = [];
@@ -4018,11 +4162,11 @@ function createConversationBackend(rt, controller, options = {}) {
     const url = `${apiPrefix(server)}/api/session/${S.Server.EncodeUri(sessionId)}`;
     const historyTarget = { server, sessionID: sessionId };
     await historyWrites;
-    const historyStore = createSessionVoiceHistory(S, url, { ...requestOpts }, () => latestVoiceAnchor(S, historyTarget.sessionID));
-    const saved = await historyStore.load(async () => (await rt.rpc("voiceHistoryLoad", historyTarget)).entries);
+    const historyStore = createSessionVoiceHistory(S, url, { ...requestOpts }, sessionId, async () => (await rt.rpc("voiceHistoryLoad", historyTarget)).entries);
+    const saved = await historyStore.load();
     options.historyUpdated?.(historyTarget.server, historyTarget.sessionID);
     void rt.rpc("debugLog", {
-      message: `voice history stage=restored entries=${saved.length} source=session-metadata`
+      message: `voice history stage=restored entries=${saved.length} source=session-timeline`
     }).catch(() => {
     });
     if (version !== lifecycle || !starting || disposed) throw new Error("Conversa encerrada.");
@@ -4030,6 +4174,7 @@ function createConversationBackend(rt, controller, options = {}) {
     director = createVoiceDirector({
       history: saved,
       remember(role, text) {
+        if (role !== "user" && role !== "voice") return;
         historyWrites = historyWrites.then(
           () => historyStore.append(role, text)
         ).then(() => {
@@ -4207,6 +4352,8 @@ ${result}`;
     const target = sessionId;
     const url = `${apiPrefix(server)}/api/session/${S.Server.EncodeUri(target)}`;
     const opts = requestOpts;
+    await historyWrites.catch(() => {
+    });
     const routed = S.Sessions.Routed();
     if (routed?.id === target && (routed.serverId || "local") === server) {
       const selected = composerModel();
@@ -4296,9 +4443,9 @@ ${result}`;
     }
     if (name === "user") {
       controller.setTranscript("");
+      options.transcriptUpdated?.(server, sessionId, "");
       const text = typeof event.text === "string" ? event.text.trim() : "";
       if (!text) return;
-      options.transcriptUpdated?.(server, sessionId, text);
       void rt.rpc("debugLog", { message: `voice turn stage=transcript-received chars=${text.length}` }).catch(() => {
       });
       hasHistory = true;
@@ -5466,12 +5613,13 @@ function createSettingsPage(ctx, rt) {
   return { render, dispose };
 }
 
-// src/gui-ps/voice-history-view.ts
-function installVoiceHistory(rt) {
+// src/gui-ps/voice-draft-view.ts
+function installVoiceDraft(rt) {
   const S = rt.S;
   const states = /* @__PURE__ */ new Map();
   let disposed = false;
   let slot;
+  let metadataConnection = null;
   const keyFor = (server, id) => JSON.stringify([server, id]);
   const changed = () => {
     if (!disposed) {
@@ -5494,14 +5642,17 @@ function installVoiceHistory(rt) {
       loading: false,
       dirty: false,
       entries: [],
-      anchorMessageID: "",
-      expanded: false,
-      visible: 50,
+      expanded: {},
       error: "",
       partial: "",
-      partialBaseline: 0
+      partialAt: 0
     });
     return states.get(key);
+  }
+  function stateForSession(sessionID) {
+    for (const state of states.values()) if (state.id === sessionID) return state;
+    const info = location(sessionID);
+    return info ? stateFor(info.server, sessionID) : null;
   }
   async function load(state, directory) {
     if (disposed) return;
@@ -5512,7 +5663,7 @@ function installVoiceHistory(rt) {
     state.loading = true;
     state.error = "";
     try {
-      const prefix = state.server === "local" ? "local:" : "";
+      const prefix = state.server === "local" || !state.server ? "local:" : "";
       const response = await S.Server.RequestAsync("GET", `${prefix}/api/session/${S.Server.EncodeUri(state.id)}`, void 0, {
         timeout: 15,
         ...directory ? { directory } : {},
@@ -5520,10 +5671,7 @@ function installVoiceHistory(rt) {
       });
       if (!response?.ok || !response.json?.data) throw new Error("N\xE3o foi poss\xEDvel carregar a conversa por voz.");
       if (disposed) return;
-      const archive = sessionVoiceArchive(response.json.data.metadata);
-      if (state.partial && archive.entries.slice(state.partialBaseline).some((entry) => entry.role === "user" && entry.text === state.partial)) state.partial = "";
-      state.entries = archive.entries;
-      state.anchorMessageID = archive.anchorMessageID || state.anchorMessageID || latestVoiceAnchor(S, state.id);
+      state.entries = parseVoiceBufferMetadata(response.json.data.metadata);
     } catch (error) {
       if (!disposed) state.error = errorMessage(error);
     } finally {
@@ -5537,20 +5685,37 @@ function installVoiceHistory(rt) {
     }
   }
   function refresh(server, sessionID) {
-    if (disposed) return;
+    if (disposed || !sessionID) return;
     const info = location(sessionID);
-    void load(stateFor(server, sessionID), info?.server === server ? info.directory : void 0);
+    void load(stateFor(server || "local", sessionID), info?.server === (server || "local") ? info.directory : void 0);
+  }
+  function assistantBefore(turns, at) {
+    if (!(at > 0)) return "";
+    const before = [...turns].reverse().find((turn) => turn?.role === "assistant" && turn.messageId && Number(turn.timestamp) > 0 && Number(turn.timestamp) <= at);
+    return before?.messageId || "";
+  }
+  function groupFor(state, sessionID, messageId) {
+    let turns = [];
+    try {
+      turns = S.Timeline.Turns(sessionID) || [];
+    } catch {
+    }
+    const fallback = latestVoiceAnchor(S, sessionID);
+    const entries = state.entries.filter((entry) => (assistantBefore(turns, entry.at || 0) || fallback) === messageId);
+    const partialAnchor = state.partial ? assistantBefore(turns, state.partialAt || 0) || fallback : "";
+    return { entries, partial: partialAnchor === messageId ? state.partial : "" };
   }
   function setPartial(server, sessionID, text) {
-    if (disposed) return;
-    const state = stateFor(server, sessionID);
-    if (state.partial === text) return;
-    if (!state.partial && text) state.partialBaseline = state.entries.length;
-    state.partial = text;
+    if (disposed || !sessionID) return;
+    const value = typeof text === "string" ? text.trim() : "";
+    const state = stateFor(server || "local", sessionID);
+    if (state.partial === value) return;
+    state.partial = value;
+    state.partialAt = value ? Date.now() : 0;
     changed();
   }
   slot = rt.ctx.AddSlot({
-    id: "voice-conversation-history",
+    id: "voice-conversation-draft",
     at: "session.message.footer",
     order: 30,
     render(view, props) {
@@ -5559,18 +5724,20 @@ function installVoiceHistory(rt) {
       if (!info) return null;
       const state = stateFor(info.server, props.sessionId);
       if (!state.loaded && !state.loading) void load(state, info.directory);
-      const anchor = latestVoiceAnchor(S, props.sessionId) || state.anchorMessageID;
-      if (!anchor || anchor !== props.messageId) return null;
-      if (state.loaded && !state.entries.length && !state.error && !state.partial) return null;
-      return view.Memo(`voice-history-${keyFor(info.server, props.sessionId)}`, `${rt.sig.Version()}`, () => {
-        const count = state.entries.length;
-        const summary = state.partial ? "Transcrevendo\u2026" : state.error ? "Falha ao carregar" : state.loading && !state.loaded ? "Carregando" : `${count} ${count === 1 ? "registro" : "registros"}`;
-        const children = [
-          ui.row({
-            key: "voice-history-toggle",
+      const group = groupFor(state, props.sessionId, props.messageId);
+      const count = group.entries.length;
+      const partial = group.partial;
+      if (!count && !partial && !state.error) return null;
+      const expanded = !!state.expanded[props.messageId];
+      return view.Memo(`voice-draft-${keyFor(state.server, state.id)}-${props.messageId}`, `${rt.sig.Version()}|${partial}|${count}|${expanded}|${state.error}`, () => {
+        const children = [];
+        if (count || state.error) {
+          const summary = state.error ? "Falha ao carregar" : state.loading && !state.loaded ? "Carregando" : `${count} ${count === 1 ? "fala" : "falas"}`;
+          children.push(ui.row({
+            key: "voice-buffer-toggle",
             role: "button",
             focusable: true,
-            label: `${state.expanded ? "Recolher" : "Expandir"} conversa por voz, ${summary}`,
+            label: `${expanded ? "Recolher" : "Expandir"} conversa por voz, ${summary}`,
             w: "full",
             gap: 8,
             pad: 4,
@@ -5579,86 +5746,78 @@ function installVoiceHistory(rt) {
             hover: "surface-hover",
             press: "surface-press",
             onPress: () => {
-              state.expanded = !state.expanded;
+              state.expanded[props.messageId] = !expanded;
               changed();
             }
           }, [
-            ui.icon(state.expanded ? "outline-chevron-down" : "outline-chevron-right", { size: 14, color: "text-muted" }),
+            ui.icon(expanded ? "outline-chevron-down" : "outline-chevron-right", { size: 14, color: "text-muted" }),
             ui.text("Conversa por voz", { size: 13, weight: 500, color: "text-base" }),
             ui.text(summary, { size: 12, color: "text-muted" })
-          ])
-        ];
-        if (state.expanded) {
-          if (state.error) {
-            children.push(ui.text(state.error, { size: 13, wrap: true, color: "text-muted" }));
-            children.push(ui.button({
-              key: "voice-history-retry",
-              label: "Tentar novamente",
-              variant: "ghost",
-              size: "small",
-              onPress: () => refresh(info.server, props.sessionId)
-            }));
-          } else if (!count && !state.partial) {
-            children.push(ui.text("Carregando conversa por voz\u2026", { size: 13, color: "text-muted" }));
-          } else {
-            const rows = [];
-            if (count > state.visible) rows.push(ui.button({
-              key: "voice-history-older",
-              label: `Mostrar anteriores (${count - state.visible})`,
-              variant: "ghost",
-              size: "small",
-              onPress: () => {
-                state.visible += 50;
-                changed();
+          ]));
+          if (expanded) {
+            if (state.error) {
+              children.push(ui.text(state.error, { key: "voice-buffer-error", size: 13, wrap: true, color: "text-muted" }));
+            } else {
+              for (let index = 0; index < count; index++) {
+                const entry = group.entries[index];
+                children.push(ui.col({ key: `voice-buffer-entry-${entry.id || index}`, w: "full", gap: 4 }, [
+                  ui.text(entry.role === "user" ? "Voc\xEA" : "Resposta", { size: 12, weight: 500, color: "text-muted" }),
+                  ui.text(entry.text, { size: 14, lineHeight: 20, color: "text-base", wrap: true })
+                ]));
               }
-            }));
-            for (let index = Math.max(0, count - state.visible); index < count; index++) {
-              const entry = state.entries[index];
-              rows.push(ui.col({ key: `voice-history-entry-${entry.id || index}`, w: "full", gap: 4 }, [
-                ui.text(entry.role === "user" ? "Voc\xEA" : entry.role === "voice" ? "Resposta" : "Resultado da tarefa", {
-                  size: 12,
-                  weight: 500,
-                  color: "text-muted"
-                }),
-                ui.text(entry.text, { size: 14, lineHeight: 20, color: "text-base", wrap: true })
-              ]));
             }
-            if (state.partial) rows.push(ui.col({ key: "voice-history-live-user", w: "full", gap: 4 }, [
-              ui.row({ gap: 8, align: "center" }, [
-                ui.text("Voc\xEA", { size: 12, weight: 500, color: "text-muted" }),
-                ui.text("Transcrevendo\u2026", { size: 12, color: "text-faint" })
-              ]),
-              ui.text(state.partial, { size: 14, lineHeight: 20, color: "text-base", wrap: true })
-            ]));
-            children.push(ui.col({
-              key: "voice-history-transcript",
-              w: "full",
-              h: 320,
-              scrollY: true,
-              stickBottom: true,
-              gap: 16,
-              pad: 12,
-              border: "border-weak",
-              radius: 4
-            }, rows));
           }
         }
-        return ui.col({ key: "voice-history-block", w: "full", gap: 8 }, children);
+        if (partial) {
+          children.push(ui.col({ key: "voice-draft-block", w: "full", gap: 4 }, [
+            ui.row({ key: "voice-draft-header", gap: 8, align: "center" }, [
+              ui.text("Voc\xEA", { size: 12, weight: 500, color: "text-muted" }),
+              ui.text("Transcrevendo\u2026", { size: 12, color: "text-faint" })
+            ]),
+            ui.text(partial, { key: "voice-draft-text", size: 14, lineHeight: 20, color: "text-base", wrap: true })
+          ]));
+        }
+        return ui.col({ key: "voice-draft-container", w: "full", gap: 8 }, children);
       });
     }
   });
   const connection = S.Sessions.Changed?.Connect?.((session) => {
-    if (!session?.id) return;
-    const info = location(session.id);
-    if (info && states.has(keyFor(info.server, session.id))) refresh(info.server, session.id);
+    if (!session?.id || disposed) return;
+    if (stateForSession(session.id)?.loaded) {
+      const info = location(session.id);
+      if (info) refresh(info.server, session.id);
+    }
   });
+  try {
+    const signal = S.Server.OnEvent?.("session.metadata.", { server: "*" });
+    if (signal?.Connect) {
+      metadataConnection = signal.Connect((event) => {
+        const sessionID = event?.data?.sessionID;
+        if (!sessionID || disposed) return;
+        const state = stateForSession(sessionID);
+        const info = location(sessionID);
+        if (state && info) refresh(state.server, sessionID);
+      });
+    }
+  } catch {
+  }
   return {
     refresh,
     setPartial,
     dispose() {
       disposed = true;
-      connection?.Disconnect?.();
-      slot?.Withdraw?.();
+      try {
+        slot?.Withdraw?.();
+      } catch {
+      }
+      try {
+        connection?.Disconnect?.();
+      } catch {
+      }
+      try {
+        metadataConnection?.Disconnect?.();
+      } catch {
+      }
       states.clear();
     }
   };
@@ -5671,14 +5830,14 @@ module.exports = plugin.defineWindow((ctx) => {
   const dictate = createDictationController(rt);
   const player = createPlayer(rt);
   const conversation = createConversationController(rt);
-  const voiceHistory = installVoiceHistory(rt);
+  const voiceDraft = installVoiceDraft(rt);
   const conversationLocked = () => conversation.active() || conversation.busy();
   rt.conversationLocked = conversationLocked;
   const readings = createReadings(rt, player, { blocked: conversationLocked });
   let conversationNemotron = null;
   conversation.setBackend(createConversationBackend(rt, conversation, {
-    historyUpdated: voiceHistory.refresh,
-    transcriptUpdated: voiceHistory.setPartial,
+    historyUpdated: voiceDraft.refresh,
+    transcriptUpdated: voiceDraft.setPartial,
     beforeStart: async () => {
       try {
         readings.autoCancel();
@@ -6003,7 +6162,7 @@ module.exports = plugin.defineWindow((ctx) => {
   });
   if (ctx.Disposing && typeof ctx.Disposing.Connect === "function") {
     ctx.Disposing.Connect(() => {
-      voiceHistory.dispose();
+      voiceDraft.dispose();
       for (const connection of connections) {
         try {
           connection.Disconnect();

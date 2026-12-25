@@ -8,7 +8,7 @@ import type { ConversationController } from "./conversation"
 import { loadConversationModels } from "./conversation-model"
 import { createVoiceDirector } from "./voice-director"
 import { voiceSessionContext } from "./voice-session-context"
-import { createSessionVoiceHistory, latestVoiceAnchor } from "./session-voice-history"
+import { createSessionVoiceHistory } from "./session-voice-history"
 
 type VoicePhase = "listening" | "thinking" | "speaking"
 
@@ -106,17 +106,20 @@ export function createConversationBackend(
     const url = `${apiPrefix(server)}/api/session/${S.Server.EncodeUri(sessionId)}`
     const historyTarget = { server, sessionID: sessionId }
     await historyWrites
-    const historyStore = createSessionVoiceHistory(S, url, { ...requestOpts }, () => latestVoiceAnchor(S, historyTarget.sessionID))
-    const saved = await historyStore.load(async () => (await rt.rpc("voiceHistoryLoad", historyTarget)).entries)
+    const historyStore = createSessionVoiceHistory(S, url, { ...requestOpts }, sessionId, async () => (await rt.rpc("voiceHistoryLoad", historyTarget)).entries)
+    const saved = await historyStore.load()
     options.historyUpdated?.(historyTarget.server, historyTarget.sessionID)
     void rt.rpc("debugLog", {
-      message: `voice history stage=restored entries=${saved.length} source=session-metadata`,
+      message: `voice history stage=restored entries=${saved.length} source=session-timeline`,
     }).catch(() => {})
     if (version !== lifecycle || !starting || disposed) throw new Error("Conversa encerrada.")
     director?.cancel()
     director = createVoiceDirector({
       history: saved,
       remember(role, text) {
+        // Agent task results already live in the session timeline as the real
+        // assistant reply; only spoken turns are added there by the voice module.
+        if (role !== "user" && role !== "voice") return
         historyWrites = historyWrites.then(() =>
           historyStore.append(role, text),
         ).then(() => {
@@ -300,6 +303,9 @@ export function createConversationBackend(
     const target = sessionId
     const url = `${apiPrefix(server)}/api/session/${S.Server.EncodeUri(target)}`
     const opts = requestOpts
+    // The delegated agent reads the session timeline. Make sure the spoken
+    // turns already recorded for this request are admitted before it runs.
+    await historyWrites.catch(() => {})
     const routed = S.Sessions.Routed()
     // Like a native chat send, apply the user's composer selection before
     // admitting a steer. /prompt cannot select a model and metadata is inert.
@@ -391,9 +397,9 @@ export function createConversationBackend(
     }
     if (name === "user") {
       controller.setTranscript("")
+      options.transcriptUpdated?.(server, sessionId, "")
       const text = typeof event.text === "string" ? event.text.trim() : ""
       if (!text) return
-      options.transcriptUpdated?.(server, sessionId, text)
       void rt.rpc("debugLog", { message: `voice turn stage=transcript-received chars=${text.length}` }).catch(() => {})
       hasHistory = true
       void sendUserPrompt(text).then(() => { hasHistory = true }).catch((error) => {

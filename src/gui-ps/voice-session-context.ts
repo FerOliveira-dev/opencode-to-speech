@@ -1,3 +1,5 @@
+import { isVoiceTimelineMetadata } from "../conversation-timeline.ts"
+
 // A bounded snapshot of the actual agent context, not just the spoken turns.
 // Keep the initial request and latest compaction alongside recent work. Never
 // forward private reasoning, opaque provider state or binary attachments.
@@ -24,6 +26,9 @@ export function voiceSessionContext(messages: any[], budget = 20000) {
   }
   for (const [index, message] of messages.entries()) {
     if (!message || typeof message !== "object") continue
+    // Spoken voice turns are a separate conversation. The voice controller
+    // receives them through its own history, not as chat session context.
+    if (message.type === "synthetic" && isVoiceTimelineMetadata(message.metadata)) continue
     // Preserve the latest readable result, while older context stays compact.
     const messageTextLimit = index === latestAnswer ? 8000 : textLimit
     let text = short(message.text, messageTextLimit) || short(message.summary, compact ? 6000 : 8000)

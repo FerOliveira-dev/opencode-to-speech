@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { voiceSessionContext } from "../src/gui-ps/voice-session-context.ts"
+import { voiceEntryMetadata } from "../src/conversation-timeline.ts"
 
 test("the latest news result retains its ending in the default compact context", () => {
   const news = "Notícias de hoje. ".repeat(200) + "Última notícia: resumo final com a fonte."
@@ -63,4 +64,19 @@ test("default voice snapshot is compact without losing goal, summary or latest r
   assert.equal(compact.messages[0].id, "goal")
   assert.ok(compact.messages.some(message => message.id === "summary"))
   assert.equal(compact.messages.at(-1).id, "a29")
+})
+
+test("voice timeline utterances stay out of the chat context snapshot", () => {
+  const result = voiceSessionContext([
+    { id: "u1", type: "user", text: "Pergunta real do chat" },
+    { id: "voice1", type: "synthetic", text: "Fala da conversa por voz", metadata: voiceEntryMetadata("user") },
+    { id: "voice2", type: "synthetic", text: "Resposta falada", metadata: voiceEntryMetadata("voice") },
+    { id: "notice", type: "synthetic", text: "Aviso normal do sistema", metadata: { source: "goal" } },
+    { id: "a1", type: "assistant", content: [{ type: "text", text: "Resposta real do chat" }] },
+  ])
+  const encoded = JSON.stringify(result)
+  assert.ok(encoded.includes("Pergunta real do chat"))
+  assert.ok(encoded.includes("Resposta real do chat"))
+  assert.ok(encoded.includes("Aviso normal do sistema"))
+  assert.doesNotMatch(encoded, /Fala da conversa por voz|Resposta falada/)
 })

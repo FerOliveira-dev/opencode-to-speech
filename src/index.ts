@@ -18,6 +18,12 @@ import { captureRuntime } from "./capture-runtime"
 import { createLocalModelInstaller } from "./local-model-install"
 import { detectGpus } from "./gpus"
 import { createVoiceHistoryStore } from "./voice-history"
+import {
+  boundedVoiceBufferEntries,
+  parseVoiceBufferMetadata,
+  voiceEntryRoleFromMetadata,
+  voiceTimelineDescription,
+} from "./conversation-timeline"
 
 // Server part: storage-backed settings, the RPC implementations, and the
 // session lookup used by the GUI to read a reply aloud. All audio work
@@ -27,7 +33,8 @@ import { createVoiceHistoryStore } from "./voice-history"
 // Saved API keys live in plugin storage (typed into the settings page).
 // Resolution order: storage -> environment -> plugin options.
 
-const LIBRA_TTS_SYSTEM_NOTE = `# [TTS ATIVADO]## Antes de começar a executar comandos ou investigar:
+const LIBRA_TTS_SYSTEM_NOTE = `# [TTS ATIVADO]
+## Antes de começar a executar comandos ou investigar:
 - Mensagem deve servir para o usuário acompanhar o que está acontecendo;
 - Envie uma mensagem curta e breve;
 - Evite enviar mensagens a cada comando;
@@ -110,10 +117,77 @@ export default Plugin.define({
     const voiceHistory = createVoiceHistoryStore(ctx.storage)
     const libraOwner = Symbol("voice-location")
     retainLibra(libraOwner)
+    // Older voice turns may already live in the session timeline as synthetic
+    // messages. Label each by speaker; the stored text remains the utterance.
+    const labelVoiceTimelineMessages = (event: any) => {
+      if (!Array.isArray(event?.messages)) return
+      for (const message of event.messages) {
+        const role = voiceEntryRoleFromMetadata(message?.metadata)
+        if (!role) continue
+        if (typeof message.content === "string") {
+          message.content = voiceTimelineDescription(role, message.content)
+          continue
+        }
+        if (!Array.isArray(message.content)) continue
+        for (const part of message.content) {
+          if (!part || part.type !== "text" || typeof part.text !== "string") continue
+          part.text = voiceTimelineDescription(role, part.text)
+          break
+        }
+      }
+    }
+    // Current voice turns stay in session metadata so the transcript shows one
+    // collapsed voice disclosure instead of loose notices. Inject them before
+    // the latest real user prompt so the session agent reads the spoken turns.
+    const injectMetadataVoiceMessages = async (event: any) => {
+      if (!Array.isArray(event?.messages)) return
+      const sessionID = typeof event?.sessionID === "string" ? event.sessionID : ""
+      if (!sessionID) return
+      let info: any
+      try {
+        info = await ctx.session.get({ sessionID })
+      } catch {
+        return
+      }
+      const entries = boundedVoiceBufferEntries(parseVoiceBufferMetadata(info?.metadata))
+      if (!entries.length) return
+      const existing = new Set(event.messages.map((message: any) => message?.id).filter(Boolean))
+      const injected: any[] = []
+      for (const entry of entries) {
+        const id = `msg_voice_ctx_${entry.id}`
+        if (existing.has(id)) continue
+        injected.push({
+          id,
+          role: "user",
+          content: [{ type: "text", text: voiceTimelineDescription(entry.role, entry.text) }],
+        })
+      }
+      if (!injected.length) return
+      let insertAt = event.messages.length
+      for (let index = event.messages.length - 1; index >= 0; index--) {
+        const message = event.messages[index]
+        if (message?.role === "user" && !voiceEntryRoleFromMetadata(message?.metadata)) {
+          insertAt = index
+          break
+        }
+      }
+      event.messages.splice(insertAt, 0, ...injected)
+    }
+    const prepareVoiceContext = async (event: any) => {
+      labelVoiceTimelineMessages(event)
+      await injectMetadataVoiceMessages(event)
+    }
     const ttsGuidanceHook = await ctx.session.hook("context", async (event) => {
+      await prepareVoiceContext(event)
       if (!(await loadSettings(ctx)).enabled) return
       event.system.push({ type: "text", text: LIBRA_TTS_SYSTEM_NOTE })
     })
+    const voiceContextHooks: any[] = []
+    for (const name of ["compaction", "generate", "title"] as const) {
+      voiceContextHooks.push(await ctx.session.hook(name, async (event) => {
+        await prepareVoiceContext(event)
+      }))
+    }
     function warmLocalModels(settings: VoiceSettings): void {
       if (!settings.enabled) return
       if (settings.tts.engine === "libra") void warmLibra(libraOwner, { gpu: settings.tts.libraGpu ?? undefined }).catch((error) => console.warn("[opencode-to-speech] Libra:", error.message))
@@ -371,13 +445,10 @@ export default Plugin.define({
 
     await ctx.rpc.register(Voice, {
       voiceHistoryLoad: async (input) => {
+        // Legacy plugin-storage archive, read only when a session has no
+        // timeline voice messages yet so the GUI can migrate it once.
         const { server, sessionID } = input as { server: string; sessionID: string }
         return { entries: await voiceHistory.load(server, sessionID) }
-      },
-      voiceHistoryAppend: async (input) => {
-        const { server, sessionID, role, text } = input as { server: string; sessionID: string; role: string; text: string }
-        await voiceHistory.append(server, sessionID, { role, text })
-        return {}
       },
       captureRuntime: async (input) => captureRuntime((input as { engine?: string }).engine, (await loadSettings(ctx)).stt),
       playbackRuntime: async () => ({
@@ -693,6 +764,7 @@ export default Plugin.define({
     return async () => {
       modelInstaller.dispose()
       await ttsGuidanceHook.dispose()
+      for (const hook of voiceContextHooks) await hook.dispose()
       conversationToken = ""
       const speech = conversationSpeech
       if (speech) {

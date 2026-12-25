@@ -1,8 +1,16 @@
+import {
+  metadataWithVoiceBuffer,
+  parseVoiceBufferMetadata,
+  parseVoiceInboxItem,
+  parseVoiceTimelineMessage,
+  voiceConversationRole,
+  type VoiceBufferEntry,
+} from "../conversation-timeline.ts"
+
 export interface VoiceEntry {
   role: string
   text: string
   id?: string
-  at?: string
 }
 
 const KEY = "opencodeToSpeechVoice"
@@ -28,43 +36,132 @@ export function latestVoiceAnchor(S: any, sessionID: string): string {
   } catch { return "" }
 }
 
-// Metadata never enters the inbox and never starts or steers the session agent.
-export function createSessionVoiceHistory(S: any, url: string, opts: any, getAnchor?: () => string) {
+function uniqueEntries(entries: VoiceEntry[]): VoiceEntry[] {
+  const seen = new Set<string>()
+  const kept: VoiceEntry[] = []
+  for (const entry of entries) {
+    const key = entry.id ? `id:${entry.id}` : `text:${entry.role}\u0000${entry.text}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    kept.push(entry)
+  }
+  return kept
+}
+
+function legacyEntryID(sessionID: string, index: number): string {
+  const clean = sessionID.replace(/[^A-Za-z0-9_]/g, "_")
+  return `msg_voice_${clean}_${index}`
+}
+
+// Live voice utterances go to a transient session metadata buffer so the
+// timeline does not render every spoken turn as a separate pending notice.
+// The server prompt hook flushes the buffer into synthetic timeline messages
+// before the next model execution; the voice module restores its own history
+// from durable transcript, pending inbox items, and the live buffer.
+export function createSessionVoiceHistory(
+  S: any,
+  url: string,
+  opts: any,
+  sessionID: string,
+  legacy?: () => Promise<VoiceEntry[]>,
+) {
   let sequence = 0
   let pending: Promise<unknown> = Promise.resolve()
-  async function read() {
+
+  const nextID = () => `msg_voice_${S.System.RandomId()}_${++sequence}`
+
+  async function readSession(): Promise<any> {
     const response = await S.Server.RequestAsync("GET", url, undefined, opts)
-    if (!response?.ok || !response.json?.data) throw new Error("Não foi possível ler o histórico de voz da sessão.")
-    const metadata = response.json.data.metadata || {}
-    return { metadata, ...sessionVoiceArchive(metadata) }
+    if (!response?.ok || !response.json?.data) {
+      throw new Error("Não foi possível ler a conversa por voz da sessão.")
+    }
+    return response.json.data
   }
-  async function write(metadata: any, entries: VoiceEntry[]) {
+
+  async function writeMetadata(metadata: unknown, entries: VoiceBufferEntry[], stripLegacy = false) {
+    const base = metadata && typeof metadata === "object" && !Array.isArray(metadata)
+      ? { ...(metadata as Record<string, unknown>) }
+      : {}
+    if (stripLegacy) delete base[KEY]
     const response = await S.Server.RequestAsync("PATCH", url, {
-      metadata: { ...metadata, [KEY]: {
-        ...metadata[KEY], version: 1, entries,
-        anchorMessageID: sessionVoiceArchive(metadata).anchorMessageID || getAnchor?.() || "",
-      } },
+      metadata: metadataWithVoiceBuffer(base, entries),
     }, opts)
-    if (!response?.ok) throw new Error("Não foi possível salvar a conversa por voz na sessão.")
+    if (!response?.ok) {
+      throw new Error("Não foi possível registrar a fala da conversa por voz na sessão.")
+    }
   }
+
+  async function readDurable(): Promise<VoiceEntry[]> {
+    const response = await S.Server.RequestAsync("GET", `${url}/context`, undefined, opts)
+    if (!response?.ok || !Array.isArray(response.json?.data)) {
+      throw new Error("Não foi possível ler a conversa por voz da sessão.")
+    }
+    return response.json.data.flatMap((message: any) => {
+      const entry = parseVoiceTimelineMessage(message)
+      return entry ? [entry] : []
+    })
+  }
+
+  async function readPending(): Promise<VoiceEntry[]> {
+    const response = await S.Server.RequestAsync("GET", `${url}/inbox`, undefined, opts)
+    if (!response?.ok || !Array.isArray(response.json?.data)) return []
+    return response.json.data.flatMap((item: any) => {
+      const entry = parseVoiceInboxItem(item)
+      return entry ? [entry] : []
+    })
+  }
+
+  async function readLegacy(metadata: any): Promise<VoiceEntry[]> {
+    const entries = sessionVoiceArchive(metadata).entries
+    if (entries.length) return entries
+    if (!legacy) return []
+    try { return await legacy() } catch { return [] }
+  }
+
+  async function migrateLegacy(metadata: any, entries: VoiceEntry[]): Promise<VoiceBufferEntry[]> {
+    const migrated: VoiceBufferEntry[] = []
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index]
+      const role = voiceConversationRole(entry?.role)
+      const text = typeof entry?.text === "string" ? entry.text : ""
+      if (!role || !text.trim()) continue
+      migrated.push({ id: legacyEntryID(sessionID, index), role, text })
+    }
+    if (migrated.length) await writeMetadata(metadata, migrated, true)
+    return migrated
+  }
+
   return {
-    async load(legacy: () => Promise<VoiceEntry[]>) {
-      await pending
-      const state = await read()
-      if (state.exists) {
-        if (!state.anchorMessageID && getAnchor?.()) await write(state.metadata, state.entries)
-        return state.entries
-      }
-      const entries = (await legacy()).filter(valid)
-      await write(state.metadata, entries)
+    async load() {
+      await pending.catch(() => {})
+      const [durable, pendingItems, info] = await Promise.all([
+        readDurable(),
+        readPending(),
+        readSession(),
+      ])
+      const metadata = info?.metadata
+      let entries: VoiceEntry[] = uniqueEntries([
+        ...durable,
+        ...pendingItems,
+        ...parseVoiceBufferMetadata(metadata),
+      ])
+      if (entries.length) return entries
+      const legacyEntries = await readLegacy(metadata)
+      if (!legacyEntries.length) return []
+      entries = await migrateLegacy(metadata, legacyEntries)
       return entries
     },
     append(role: string, text: string) {
-      if (!valid({ role, text }) || !text.trim()) return Promise.resolve()
-      const entry = { role, text, id: `voice_${S.System.RandomId()}_${++sequence}`, at: new Date().toISOString() }
+      const value = voiceConversationRole(role)
+      if (!value || !text?.trim()) return Promise.resolve()
+      const id = nextID()
+      const at = Date.now()
       const operation = pending.catch(() => {}).then(async () => {
-        const state = await read()
-        await write(state.metadata, [...state.entries, entry])
+        const info = await readSession()
+        const metadata = info?.metadata
+        const entries = parseVoiceBufferMetadata(metadata)
+        if (!entries.some((entry) => entry.id === id)) entries.push({ id, role: value, text, at })
+        await writeMetadata(metadata, entries)
       })
       pending = operation
       return operation

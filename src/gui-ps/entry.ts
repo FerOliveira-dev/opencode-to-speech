@@ -14,7 +14,7 @@ import { installComposerControls } from "./composer-controls"
 import { createConversationController } from "./conversation"
 import { createConversationBackend } from "./conversation-backend"
 import { createSettingsPage } from "./settings-view"
-import { installVoiceHistory } from "./voice-history-view"
+import { installVoiceDraft } from "./voice-draft-view"
 
 module.exports = plugin.defineWindow((ctx) => {
   const S = ctx.services
@@ -22,14 +22,14 @@ module.exports = plugin.defineWindow((ctx) => {
   const dictate = createDictationController(rt)
   const player = createPlayer(rt)
   const conversation = createConversationController(rt)
-  const voiceHistory = installVoiceHistory(rt)
+  const voiceDraft = installVoiceDraft(rt)
   const conversationLocked = () => conversation.active() || conversation.busy()
   rt.conversationLocked = conversationLocked
   const readings = createReadings(rt, player, { blocked: conversationLocked })
   let conversationNemotron: any = null
   conversation.setBackend(createConversationBackend(rt, conversation, {
-    historyUpdated: voiceHistory.refresh,
-    transcriptUpdated: voiceHistory.setPartial,
+    historyUpdated: voiceDraft.refresh,
+    transcriptUpdated: voiceDraft.setPartial,
     beforeStart: async () => {
       try { readings.autoCancel() } catch { /* read-aloud not active */ }
       try { readings.clear() } catch { /* read-aloud not active */ }
@@ -372,7 +372,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   if (ctx.Disposing && typeof ctx.Disposing.Connect === "function") {
     ctx.Disposing.Connect(() => {
-      voiceHistory.dispose()
+      voiceDraft.dispose()
       for (const connection of connections) {
         try {
           connection.Disconnect()

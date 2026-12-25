@@ -109,16 +109,6 @@ export const Voice = Rpc.define({
         } }, required: ["entries"], additionalProperties: false,
       },
     },
-    voiceHistoryAppend: {
-      input: {
-        type: "object", properties: {
-          server: { type: "string" }, sessionID: { type: "string" },
-          role: { type: "string", enum: ["user", "voice", "agent"] }, text: { type: "string" },
-        },
-        required: ["server", "sessionID", "role", "text"], additionalProperties: false,
-      },
-      output: empty,
-    },
     localModelInstallStatus: { input: empty, output: modelInstallStatus },
     localModelInstall: {
       input: {

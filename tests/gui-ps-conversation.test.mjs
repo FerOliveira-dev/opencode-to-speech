@@ -33,6 +33,8 @@ function fixture(options = {}) {
   let sessionModel = { id: "original-model", providerID: "provider", variant: "high" }
   const savedHistory = options.savedHistory || []
   const sessionData = options.sessionData || { metadata: { unrelated: "preserved" } }
+  const timeline = options.timeline || []
+  const inbox = options.inbox || []
   const rt = {
     settings: { enabled: true, tts: { conversationModel: "provider/model" } },
     refresh() {},
@@ -40,10 +42,6 @@ function fixture(options = {}) {
     async rpc(method, input) {
       rpcCalls.push({ method, input })
       if (method === "voiceHistoryLoad") return { entries: [...savedHistory] }
-      if (method === "voiceHistoryAppend") {
-        savedHistory.push({ role: input.role, text: input.text })
-        return {}
-      }
       if (method === "conversationRuntime") {
         if (options.runtimeDelay) await options.runtimeDelay
         return { program: "/python", args: ["worker.py", "--voice", "aliya"],
@@ -81,7 +79,19 @@ function fixture(options = {}) {
         async RequestAsync(method, url, body, opts) {
           requests.push({ method, url, body, opts })
           if (url === "local:/api/session/ses_voice/context") {
-            return { ok: true, json: { data: options.context || [] } }
+            return { ok: true, json: { data: [...(options.context || []), ...timeline] } }
+          }
+          if (url === "local:/api/session/ses_voice/inbox") {
+            return { ok: true, json: { data: inbox } }
+          }
+          if (url === "local:/api/session/ses_voice/synthetic") {
+            const item = {
+              id: body.id, sessionID: "ses_voice", type: "synthetic", delivery: body.delivery,
+              payload: { text: body.text, description: body.description, metadata: body.metadata },
+              time: { created: Date.now() },
+            }
+            inbox.push(item)
+            return { ok: true, json: { data: item } }
           }
           if (url === "local:/api/experimental/generate/text") {
             if (options.generateModelNotFoundOnce && !modelNotFoundSent) {
@@ -172,7 +182,7 @@ function fixture(options = {}) {
   const backend = backendModule.run({ task, require }).createConversationBackend(rt, controller, options.backendOptions || {})
   controller.setBackend(backend)
   return {
-    rt, controller, backend, calls, requests, writes, errors, handlers, rpcCalls,
+    rt, controller, backend, calls, requests, writes, errors, handlers, rpcCalls, timeline, inbox,
     get spawned() { return spawned },
     get connected() { return typeof notify === "function" },
     get owner() { return owner },
@@ -204,17 +214,25 @@ async function startedFixture(options) {
   return f
 }
 
-test("voice transcript is saved and restored without prompting the session agent", async () => {
+test("voice transcript is buffered without pending notices and restored without prompting the session agent", async () => {
   const sessionData = { metadata: { unrelated: "preserved" } }
-  const first = await startedFixture({ sessionData, command: { action: "speak", say: "Você prefere azul." } })
+  const shared = []
+  const first = await startedFixture({ sessionData, inbox: shared, command: { action: "speak", say: "Você prefere azul." } })
   first.emitWorker({ event: "user", text: "Minha cor preferida é azul." })
-  await waitFor(() => sessionData.metadata.opencodeToSpeechVoice?.entries.length === 2)
+  await waitFor(() => sessionData.metadata.opencodeToSpeechVoicePending?.entries?.length === 2)
   await first.controller.stop()
   assert.equal(first.requests.some(request => request.url.includes("/prompt")), false)
-  assert.equal(first.requests.some(request => request.method === "POST" && /\/synthetic|\/model$/.test(request.url)), false)
+  assert.equal(first.requests.some(request => request.method === "POST" && request.url.endsWith("/model")), false)
+  assert.equal(first.requests.some(request => request.method === "POST" && request.url.endsWith("/synthetic")), false, "casual voice turns stay out of the pending inbox")
+  assert.equal(shared.length, 0)
+  const buffered = sessionData.metadata.opencodeToSpeechVoicePending.entries
+  assert.deepEqual(plain(buffered.map(entry => [entry.role, entry.text])), [
+    ["user", "Minha cor preferida é azul."],
+    ["voice", "Você prefere azul."],
+  ])
+  assert.ok(buffered.every(entry => entry.id.startsWith("msg_voice_")))
   assert.equal(sessionData.metadata.unrelated, "preserved")
-  assert.deepEqual(plain(sessionData.metadata.opencodeToSpeechVoice.entries.map(entry => entry.role)), ["user", "voice"])
-  const second = await startedFixture({ sessionData, command: { action: "speak", say: "Azul." } })
+  const second = await startedFixture({ sessionData, inbox: shared, command: { action: "speak", say: "Azul." } })
   second.emitWorker({ event: "user", text: "Qual é minha cor preferida?" })
   await waitFor(() => second.requests.some(request => request.body?.prompt?.includes("Dados da conversa:")))
   const request = second.requests.find(request => request.body?.prompt?.includes("Dados da conversa:"))
@@ -498,7 +516,7 @@ test("barge-in cuts only voice and conversation stays responsive while the main 
 test("startup only probes the model and stays silent until the user speaks", async () => {
   const f = await startedFixture()
   assert.equal(f.writes.some(write => write.cmd === "assistant-delta"), false)
-  assert.equal(f.requests.some(request => request.url.endsWith("/context")), false)
+  assert.equal(f.requests.filter(request => request.url.endsWith("/context")).length, 1, "startup only reads the session once to restore voice history")
   f.emitWorker({ event: "idle", first: true })
   await flush()
   assert.equal(f.requests.filter(request => request.url.endsWith("/generate/text")).length, 1)

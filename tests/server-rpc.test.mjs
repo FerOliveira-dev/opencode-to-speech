@@ -22,6 +22,8 @@ async function fixture(overrides = {}) {
   const { plugin, state } = await loadServer(overrides)
   let handlers
   const hooks = []
+  const sessionStore = { metadata: overrides.sessionMetadata ?? {} }
+  const sessionCalls = { synthetic: [], updates: [] }
   const ctx = {
     options: overrides.options ?? {},
     session: {
@@ -33,13 +35,25 @@ async function fixture(overrides = {}) {
         if (state.contextError) throw state.contextError
         return state.contextMessages ?? []
       },
+      get: async ({ sessionID }) => ({ id: sessionID, metadata: structuredClone(sessionStore.metadata) }),
+      update: async ({ sessionID, metadata }) => {
+        sessionCalls.updates.push({ sessionID, metadata: structuredClone(metadata) })
+        sessionStore.metadata = structuredClone(metadata)
+      },
+      synthetic: async (input) => {
+        sessionCalls.synthetic.push(structuredClone(input))
+        if (state.syntheticError && (state.syntheticErrorId === undefined || state.syntheticErrorId === input.id)) {
+          throw state.syntheticError
+        }
+        return { id: input.id, type: "synthetic", payload: { text: input.text, description: input.description, metadata: input.metadata } }
+      },
     },
     rpc: { register: async (contract, value) => { state.contract = contract; handlers = value } },
     client: {},
   }
   const cleanup = await plugin.setup(ctx)
   cleanups.push(cleanup)
-  return { state, handlers, hooks, ctx, cleanup }
+  return { state, handlers, hooks, ctx, cleanup, sessionStore, sessionCalls }
 }
 
 test("conversation endpoints reject missing credentials and non-POST requests", async () => {
@@ -198,6 +212,94 @@ test("server setup registers the RPC contract and emits TTS guidance only when e
   const disabled = { system: [] }
   await hooks[0].fn(disabled)
   assert.deepEqual(disabled.system, [])
+})
+
+test("voice timeline messages stay in model requests with speaker labels even when voice is disabled", async () => {
+  const { state, hooks } = await fixture()
+  for (const name of ["context", "compaction", "generate", "title"]) {
+    assert.ok(hooks.some(hook => hook.name === name), `${name} context hook registered`)
+  }
+  const metadata = (role) => ({ source: "opencode-to-speech", conversation: "voice", version: 1, role })
+  const normal = () => ({ id: "msg_chat", role: "user", content: [{ type: "text", text: "Pergunta real do chat." }] })
+  for (const enabled of [true, false]) {
+    state.settings.enabled = enabled
+    for (const name of ["context", "compaction", "generate", "title"]) {
+      const voice = {
+        id: "msg_voice", role: "user", content: [{ type: "text", text: "Fala da conversa por voz." }],
+        metadata: metadata("user"),
+      }
+      const reply = {
+        id: "msg_voice_reply", role: "user", content: [{ type: "text", text: "Resposta falada." }],
+        metadata: metadata("voice"),
+      }
+      const event = { system: [], messages: [voice, normal(), reply] }
+      await hooks.find(hook => hook.name === name).fn(event)
+      assert.deepEqual(event.messages.map(message => message.id), ["msg_voice", "msg_chat", "msg_voice_reply"], `${name} keeps voice turns in history`)
+      assert.equal(event.messages[0].content[0].text, "Você (voz): Fala da conversa por voz.")
+      assert.deepEqual(event.messages[1].content, [{ type: "text", text: "Pergunta real do chat." }])
+      assert.equal(event.messages[2].content[0].text, "Assistente de voz: Resposta falada.")
+      if (name === "context") {
+        assert.equal(event.system.length, enabled ? 1 : 0, "TTS guidance still follows the enabled setting")
+      }
+    }
+  }
+})
+
+test("context hook injects buffered voice turns before the latest user prompt", async () => {
+  const { hooks, sessionStore } = await fixture({
+    sessionMetadata: {
+      unrelated: "preserved",
+      opencodeToSpeechVoicePending: {
+        version: 1,
+        entries: [
+          { id: "msg_voice_1", role: "user", text: "Falei por voz.", at: 100 },
+          { id: "msg_voice_2", role: "voice", text: "Respondi por voz.", at: 200 },
+        ],
+      },
+    },
+  })
+  const contextHook = hooks.find(item => item.name === "context")
+  assert.ok(contextHook, "context hook registered")
+  for (const enabled of [true, false]) {
+    sessionStore.metadata.opencodeToSpeechVoicePending = {
+      version: 1,
+      entries: [
+        { id: "msg_voice_1", role: "user", text: "Falei por voz.", at: 100 },
+        { id: "msg_voice_2", role: "voice", text: "Respondi por voz.", at: 200 },
+      ],
+    }
+    const prompt = { id: "msg_chat", role: "user", content: [{ type: "text", text: "Pergunta no chat." }] }
+    const event = { sessionID: "ses_voice", system: [], messages: [prompt] }
+    await contextHook.fn(event)
+    assert.deepEqual(event.messages.map(message => message.id), ["msg_voice_ctx_msg_voice_1", "msg_voice_ctx_msg_voice_2", "msg_chat"])
+    assert.deepEqual(event.messages.slice(0, 2).map(message => message.content[0].text), [
+      "Você (voz): Falei por voz.",
+      "Assistente de voz: Respondi por voz.",
+    ])
+    assert.equal(event.messages[2].content[0].text, "Pergunta no chat.")
+    assert.equal(sessionStore.metadata.opencodeToSpeechVoicePending.entries.length, 2, "voice history stays in metadata")
+  }
+  assert.ok(hooks.some(item => item.name === "prompt") === false, "prompt is not flushed into synthetic notices")
+})
+
+test("context hook bounds very long voice history and preserves old synthetic speaker labels", async () => {
+  const many = Array.from({ length: 120 }, (_, index) => ({
+    id: `msg_voice_${index}`, role: index % 2 ? "voice" : "user", text: `Fala ${index}: ` + "detalhe ".repeat(80), at: 1000 + index,
+  }))
+  const { hooks } = await fixture({ sessionMetadata: {
+    opencodeToSpeechVoicePending: { version: 1, entries: many },
+  } })
+  const legacy = {
+    id: "msg_voice_old", role: "user", content: [{ type: "text", text: "Fala antiga." }],
+    metadata: { source: "opencode-to-speech", conversation: "voice", version: 1, role: "voice" },
+  }
+  const event = { sessionID: "ses_voice", system: [], messages: [legacy, { id: "msg_chat", role: "user", content: [{ type: "text", text: "Oi." }] }] }
+  await hooks.find(item => item.name === "context").fn(event)
+  assert.equal(event.messages[0].content[0].text, "Assistente de voz: Fala antiga.")
+  const injected = event.messages.filter(message => message.id.startsWith("msg_voice_ctx_"))
+  assert.ok(injected.length > 0 && injected.length < many.length)
+  assert.match(injected.at(-1).content[0].text, /Fala 119/)
+  assert.equal(event.messages.at(-1).id, "msg_chat")
 })
 
 test("conversation runtime forwards menu volume including zero without amplification", {
