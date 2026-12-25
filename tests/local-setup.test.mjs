@@ -316,6 +316,7 @@ esac
       if (linked) assert.notEqual(calls[1].args[0], expectedInstaller)
       assert.equal(realpathSync(calls[1].args[0]), realpathSync(expectedInstaller))
       assert.deepEqual(calls[1].args.slice(1), ["all", "--confirm", "--stt", "whisper", "--destination", destination])
+      assert.equal(calls[1].env.TMPDIR, join(runtime, "tmp"))
       assert.ok(existsSync(join(runtime, "installer-py3.12.12-truststore-0.10.5/bin/python")))
       assert.ok(existsSync(join(old, "setup.sh")))
       assert.match(result.stdout, new RegExp(`Executando revisão ${REVISION}`))

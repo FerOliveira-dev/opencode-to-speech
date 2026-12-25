@@ -628,19 +628,31 @@ def main():
         parser.error("Downloads e instalação exigem --confirm. 'all' prepara Libra e o ditado escolhido com --stt.")
     base = (args.destination or Path.home() / ".local/share/opencode/voice-models").expanduser().resolve()
     base.mkdir(parents=True, exist_ok=True)
-    with (base / ".install.lock").open("a") as lock:
+    previous_tempdir = tempfile.tempdir
+    previous_tmpdir = os.environ.get("TMPDIR")
+    with tempfile.TemporaryDirectory(prefix=".tmp-", dir=base) as temp_root:
+        os.environ["TMPDIR"] = temp_root
+        tempfile.tempdir = temp_root
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise ValueError("Já existe outra instalação de modelos em andamento. Aguarde a conclusão.") from error
-        if args.component == "all":
-            prepare_all(base, args.stt)
-        else:
-            preflight((args.component,), base)
-            {"libra": prepare_libra, "whisper": prepare_whisper, "nemotron": prepare_nemotron}[args.component](base)
-            if args.component in ("whisper", "nemotron"):
-                save_stt_selection(base, args.component)
-            report("Preparação concluída")
+            with (base / ".install.lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise ValueError("Já existe outra instalação de modelos em andamento. Aguarde a conclusão.") from error
+                if args.component == "all":
+                    prepare_all(base, args.stt)
+                else:
+                    preflight((args.component,), base)
+                    {"libra": prepare_libra, "whisper": prepare_whisper, "nemotron": prepare_nemotron}[args.component](base)
+                    if args.component in ("whisper", "nemotron"):
+                        save_stt_selection(base, args.component)
+                    report("Preparação concluída")
+        finally:
+            tempfile.tempdir = previous_tempdir
+            if previous_tmpdir is None:
+                os.environ.pop("TMPDIR", None)
+            else:
+                os.environ["TMPDIR"] = previous_tmpdir
 
 
 if __name__ == "__main__":

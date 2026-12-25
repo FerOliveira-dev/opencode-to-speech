@@ -256,14 +256,17 @@ download_verified() {
 
 HOME_DIR=${HOME:?A variável HOME precisa estar definida.}
 RUNTIME_HOME=${VOICE_SETUP_RUNTIME_DIR:-"$HOME_DIR/.local/share/opencode/voice-setup"}
+TEMP_ROOT=${VOICE_SETUP_TMPDIR:-"$RUNTIME_HOME/tmp"}
 NODE_HOME="$RUNTIME_HOME/node-$NODE_VERSION"
 RUNTIME_BIN="$RUNTIME_HOME/bin"
 UV_BIN="$RUNTIME_BIN/uv"
 NODE_BIN="$NODE_HOME/bin/node"
 PYTHON_BIN="$RUNTIME_BIN/python3.12"
-TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/opencode-to-speech-setup.XXXXXX") || fail "não foi possível criar diretório temporário."
+mkdir -p "$RUNTIME_BIN" "$RUNTIME_HOME" "$TEMP_ROOT"
+TEMP_DIR=$(mktemp -d "$TEMP_ROOT/setup.XXXXXX") || fail "não foi possível criar diretório temporário."
 trap 'rm -rf "$TEMP_DIR"' EXIT HUP INT TERM
-mkdir -p "$RUNTIME_BIN" "$RUNTIME_HOME"
+TMPDIR="$TEMP_ROOT"
+export TMPDIR
 PATH="$RUNTIME_BIN:$PATH"
 export PATH
 

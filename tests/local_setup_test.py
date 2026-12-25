@@ -370,6 +370,29 @@ class InstallerTest(unittest.TestCase):
             installer.main()
         prepare.assert_called_once()
 
+    def test_cli_uses_disk_temp_inside_models_and_restores_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            previous_tmpdir = installer.os.environ.get("TMPDIR")
+            observed = {}
+
+            def prepare(base_directory, stt):
+                observed["TMPDIR"] = installer.os.environ.get("TMPDIR")
+                observed["tempdir"] = installer.tempfile.tempdir
+                observed["base"] = base_directory
+
+            with patch.object(installer.sys, "argv", ["install.py", "all", "--confirm", "--destination", directory]), \
+                    patch.object(installer, "prepare_all", side_effect=prepare):
+                installer.main()
+
+            self.assertEqual(observed["base"], base.resolve())
+            self.assertTrue(observed["TMPDIR"])
+            self.assertTrue(observed["tempdir"])
+            self.assertEqual(Path(observed["TMPDIR"]).parent, base.resolve())
+            self.assertEqual(observed["tempdir"], observed["TMPDIR"])
+            self.assertFalse(Path(observed["TMPDIR"]).exists())
+            self.assertEqual(installer.os.environ.get("TMPDIR"), previous_tmpdir)
+
     def test_concurrent_installers_cannot_write_the_same_models(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(installer.sys, "argv", ["install.py", "all", "--confirm", "--destination", directory]), patch.object(installer, "prepare_all") as prepare:
             with (Path(directory) / ".install.lock").open("a") as lock:
