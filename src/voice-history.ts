@@ -2,6 +2,7 @@
 export interface VoiceHistoryEntry {
   role: string
   text: string
+  at?: number
 }
 
 interface Storage {
@@ -21,9 +22,12 @@ export function createVoiceHistoryStore(storage: Storage) {
       const count = Number(await storage.get(`${prefix}:count`)) || 0
       const entries: VoiceHistoryEntry[] = []
       for (let i = 0; i < count; i++) {
-        const entry = await storage.get(`${prefix}:${i}`) as VoiceHistoryEntry | undefined
+        const entry = await storage.get(`${prefix}:${i}`) as (VoiceHistoryEntry & { at?: unknown }) | undefined
         if (entry && typeof entry.text === "string" && typeof entry.role === "string") {
-          entries.push({ role: entry.role, text: entry.text })
+          const at = typeof entry.at === "number"
+            ? entry.at
+            : typeof entry.at === "string" ? Date.parse(entry.at) : NaN
+          entries.push({ role: entry.role, text: entry.text, ...(Number.isFinite(at) && at > 0 ? { at } : {}) })
         }
       }
       return entries

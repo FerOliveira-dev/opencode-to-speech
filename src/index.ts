@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { createServer } from "node:http"
 import { randomUUID, timingSafeEqual } from "node:crypto"
-import { appendFileSync, existsSync, mkdirSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -17,6 +17,7 @@ import { setupStatus } from "./local-setup"
 import { captureRuntime } from "./capture-runtime"
 import { createLocalModelInstaller } from "./local-model-install"
 import { detectGpus } from "./gpus"
+import { packageSupportsChatStream, streamChatCompletions } from "./controller-stream"
 import { createVoiceHistoryStore } from "./voice-history"
 import {
   boundedVoiceBufferEntries,
@@ -108,6 +109,106 @@ function sendJson(response: any, status: number, payload: unknown): void {
     "Cache-Control": "no-store",
   })
   response.end(JSON.stringify(payload))
+}
+
+const PROVIDER_ENV_KEYS: Record<string, string[]> = {
+  openai: ["OPENAI_API_KEY"],
+  openrouter: ["OPENROUTER_API_KEY"],
+  groq: ["GROQ_API_KEY"],
+  deepseek: ["DEEPSEEK_API_KEY"],
+  anthropic: ["ANTHROPIC_API_KEY"],
+  xai: ["XAI_API_KEY"],
+  mistral: ["MISTRAL_API_KEY"],
+  google: ["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY"],
+  togetherai: ["TOGETHERAI_API_KEY", "TOGETHER_API_KEY"],
+  fireworks: ["FIREWORKS_API_KEY"],
+  cerebras: ["CEREBRAS_API_KEY"],
+  deepinfra: ["DEEPINFRA_API_KEY"],
+  baseten: ["BASETEN_API_KEY"],
+  venice: ["VENICE_API_KEY"],
+  perplexity: ["PERPLEXITY_API_KEY"],
+  moonshot: ["MOONSHOT_API_KEY"],
+  zai: ["ZAI_API_KEY"],
+}
+
+function readOpencodeAuth(providerID: string): string {
+  if (!providerID) return ""
+  const files = [
+    join(homedir(), ".local/share/opencode/auth.json"),
+    join(homedir(), ".config/opencode/auth.json"),
+  ]
+  for (const file of files) {
+    try {
+      if (!existsSync(file)) continue
+      const parsed = JSON.parse(readFileSync(file, "utf8"))
+      const entry = parsed?.[providerID]
+      if (entry?.type === "api" && typeof entry.key === "string" && entry.key) return entry.key
+      if (entry?.type === "oauth" && typeof entry.access === "string" && entry.access) return entry.access
+    } catch {
+      // Try the next location or environment fallback.
+    }
+  }
+  return ""
+}
+
+function controllerApiKey(providerID: string, providerInfo: any, modelInfo: any): string {
+  for (const value of [
+    providerInfo?.settings?.apiKey,
+    modelInfo?.settings?.apiKey,
+  ]) {
+    if (typeof value === "string" && value.trim()) return value.trim()
+  }
+  const stored = readOpencodeAuth(providerID)
+  if (stored) return stored
+  for (const key of PROVIDER_ENV_KEYS[providerID] || []) {
+    const value = process.env[key]
+    if (value) return value
+  }
+  return ""
+}
+
+function controllerBaseUrl(providerID: string, providerInfo: any, modelInfo: any): string {
+  for (const value of [
+    modelInfo?.settings?.baseURL,
+    providerInfo?.settings?.baseURL,
+  ]) {
+    if (typeof value === "string" && value.trim()) return value.trim().replace(/\/+$/, "")
+  }
+  if (providerID === "openai") return "https://api.openai.com/v1"
+  if (providerID === "openrouter") return "https://openrouter.ai/api/v1"
+  if (providerID === "opencode") return "https://opencode.ai/inference/openai/v1"
+  return ""
+}
+
+async function resolveControllerProvider(ctx: any, providerID: string, modelID: string): Promise<{ provider: any; model: any }> {
+  let provider: any = null
+  let model: any = null
+  try {
+    const got = await ctx.provider?.get?.({ providerID })
+    provider = got?.data ?? got ?? null
+    if (provider && provider.id && provider.id !== providerID) provider = null
+  } catch {
+    // Fall back to the provider list below.
+  }
+  if (!provider) {
+    try {
+      const listed = await ctx.provider?.list?.({})
+      const items = listed?.data ?? listed
+      if (Array.isArray(items)) provider = items.find((item: any) => item?.id === providerID) ?? null
+    } catch {
+      // Provider metadata unavailable; the handler will fall back to non-streaming.
+    }
+  }
+  try {
+    const listed = await ctx.model?.list?.({})
+    const items = listed?.data ?? listed
+    if (Array.isArray(items)) {
+      model = items.find((item: any) => (item?.providerID === providerID) && (item?.id === modelID || item?.modelID === modelID)) ?? null
+    }
+  } catch {
+    // Model metadata unavailable; provider defaults are enough for chat completions.
+  }
+  return { provider, model }
 }
 
 export default Plugin.define({
@@ -443,7 +544,8 @@ export default Plugin.define({
       port = 0
     }
 
-    await ctx.rpc.register(Voice, {
+    let rpcRegistration: any = null
+    rpcRegistration = await ctx.rpc.register(Voice, {
       voiceHistoryLoad: async (input) => {
         // Legacy plugin-storage archive, read only when a session has no
         // timeline voice messages yet so the GUI can migrate it once.
@@ -529,6 +631,66 @@ export default Plugin.define({
           speech.abort.abort(new Error("Conversa encerrada."))
         }
         return {}
+      },
+      streamController: async (input, call) => {
+        const { requestID, prompt, model } = input as any
+        const system = typeof (input as any).system === "string" ? (input as any).system : undefined
+        const user = typeof (input as any).user === "string" ? (input as any).user : prompt
+        const abort = new AbortController()
+        const onAbort = () => abort.abort()
+        if (call?.signal?.aborted) abort.abort()
+        else call?.signal?.addEventListener?.("abort", onAbort, { once: true })
+        const timer = setTimeout(() => abort.abort(new Error("Tempo esgotado.")), 25_000)
+        try {
+          const { provider, model: modelInfo } = await resolveControllerProvider(ctx, model.providerID, model.id)
+          const pkg = modelInfo?.package || provider?.package
+          if (!packageSupportsChatStream(pkg)) {
+            const message = "Este provedor não suporta streaming compatível com o controlador."
+            return call.error("unsupported", message, { message })
+          }
+          const baseURL = controllerBaseUrl(model.providerID, provider, modelInfo)
+          if (!baseURL) {
+            const message = "O provedor do controlador não informou uma URL compatível com streaming."
+            return call.error("unsupported", message, { message })
+          }
+          const url = baseURL.endsWith("/chat/completions") ? baseURL : `${baseURL}/chat/completions`
+          const headers: Record<string, string> = {
+            ...(provider?.headers || {}),
+            ...(modelInfo?.headers || {}),
+          }
+          const body: Record<string, unknown> = {
+            ...(provider?.body || {}),
+            ...(modelInfo?.body || {}),
+          }
+          const variant = typeof model.variant === "string" ? model.variant : ""
+          const variants = Array.isArray(modelInfo?.variants) ? modelInfo.variants : []
+          const selected = variants.find((item: any) => item?.id === variant)
+          const effort = selected?.settings?.reasoningEffort ?? selected?.settings?.reasoning?.effort
+          if (typeof effort === "string" && effort && body.reasoning_effort === undefined) body.reasoning_effort = effort
+          const text = await streamChatCompletions(
+            {
+              url,
+              apiKey: controllerApiKey(model.providerID, provider, modelInfo),
+              headers,
+              body,
+              signal: abort.signal,
+              system,
+            },
+            model.id,
+            user,
+            async (delta) => {
+              if (!rpcRegistration?.events?.emit) return
+              await rpcRegistration.events.emit("controllerDelta", { requestID, delta })
+            },
+          )
+          return { text }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          return call.error("provider_error", message, { message })
+        } finally {
+          clearTimeout(timer)
+          call?.signal?.removeEventListener?.("abort", onAbort)
+        }
       },
       assistantTurn: async (input) => {
         const { sessionID, messageID } = input as { sessionID: string; messageID: string }

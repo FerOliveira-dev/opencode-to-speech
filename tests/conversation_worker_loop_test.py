@@ -41,18 +41,21 @@ class FakeGate:
 
     def __init__(self, verdicts):
         self._verdicts = list(verdicts)
+        self.resets = 0
 
     def feed(self, block):
         return self._verdicts.pop(0) if self._verdicts else False
 
     def reset(self):
-        pass
+        self.resets += 1
 
 
 class FakeNemotron:
     def __init__(self):
         self.starts = 0
         self.feeds = 0
+        self.finalizes = 0
+        self.cancels = 0
 
     def start_stream(self, language="auto", rate=16000):
         self.starts += 1
@@ -62,8 +65,11 @@ class FakeNemotron:
         return "oi"
 
     def finalize(self):
-        self.finalizes = getattr(self, "finalizes", 0) + 1
+        self.finalizes += 1
         return "oi"
+
+    def cancel(self):
+        self.cancels += 1
 
 
 class FakePlayer:
@@ -165,7 +171,7 @@ def run_loop(worker, seconds=0.4):
 
 
 class WorkerLoopRecoveryTest(unittest.TestCase):
-    def test_two_spoken_turns_share_one_recognition_stream_and_feed_all_pcm_once(self):
+    def test_two_spoken_turns_open_and_finalize_isolated_streams(self):
         mod = load_worker()
         events = []
         mod.emit = lambda event, **payload: events.append((event, payload))
@@ -175,15 +181,19 @@ class WorkerLoopRecoveryTest(unittest.TestCase):
         blocks = [first] * 2 + [quiet] * 8 + [second] * 2 + [quiet] * 8
         nemotron = FakeNemotron()
         fed = []
-        text = [""]
+        turn = [""]
         def feed(block):
             fed.append(block)
             if block == first:
-                text[0] = "Primeira fala."
+                turn[0] = "Primeira fala."
             elif block == second:
-                text[0] = "Primeira fala. Segunda fala."
-            return text[0]
+                turn[0] = "Segunda fala."
+            return turn[0]
         nemotron.feed = feed
+        def finalize():
+            nemotron.finalizes += 1
+            return turn[0]
+        nemotron.finalize = finalize
         worker = make_worker(
             mod, FakeMic(blocks, sleep=0.003), FakePlayer(busy=False, idle=True), nemotron,
             gate=FakeGate([True] * 2 + [False] * 8 + [True] * 2 + [False] * 8),
@@ -191,9 +201,12 @@ class WorkerLoopRecoveryTest(unittest.TestCase):
         worker.args.silence_ms = 160
         run_loop(worker, seconds=0.25)
         self.assertEqual([p["text"] for e, p in events if e == "user"], ["Primeira fala.", "Segunda fala."])
-        self.assertEqual(nemotron.starts, 1)
-        self.assertEqual(getattr(nemotron, "finalizes", 0), 0)
-        self.assertEqual(fed, blocks, "silence and onset reach the same stream once, without replay")
+        self.assertEqual(nemotron.starts, 2, "each turn must open a fresh recognition stream")
+        self.assertEqual(nemotron.finalizes, 2, "each turn must finalize its stream")
+        self.assertEqual(nemotron.cancels, 0)
+        first_turn_end = fed.index(quiet, 2)
+        self.assertNotIn(second, fed[:first_turn_end], "first stream must not contain the next turn")
+        self.assertIn(second, fed[first_turn_end:])
 
     def test_mute_discards_only_text_turn_and_never_recreates_recognizer(self):
         mod = load_worker()
@@ -210,9 +223,10 @@ class WorkerLoopRecoveryTest(unittest.TestCase):
             if block == before:
                 text[0] = "Antes."
             elif block == after:
-                text[0] = "Antes. Depois."
+                text[0] = "Depois."
             return text[0]
         nemotron.feed = feed
+        nemotron.finalize = lambda: text[0]
         holder = {}
         def on_read(index):
             worker = holder["worker"]
@@ -228,7 +242,8 @@ class WorkerLoopRecoveryTest(unittest.TestCase):
         holder["worker"] = worker
         worker.args.silence_ms = 160
         run_loop(worker, seconds=0.2)
-        self.assertEqual(nemotron.starts, 1)
+        self.assertEqual(nemotron.starts, 2)
+        self.assertEqual(nemotron.cancels, 1)
         self.assertNotIn(muted, fed)
         self.assertEqual([p["text"] for e, p in events if e == "user"], ["Depois."])
 
@@ -285,13 +300,15 @@ class WorkerLoopRecoveryTest(unittest.TestCase):
             gate=FakeGate([True] * 2), assistant_active=False)
         worker.args.silence_ms = 160
         run_loop(worker, seconds=0.2)
-        self.assertEqual(fed[0], loud_block(), "first captured block reaches the continuous recognizer")
-        self.assertEqual(b"".join(fed), loud_block() * 2 + bytes(1024) * 12,
+        self.assertEqual(fed[0], loud_block(), "first captured block reaches the turn recognizer")
+        original = [loud_block()] * 2 + [bytes(1024)] * 12
+        self.assertEqual(b"".join(fed), b"".join(original[:len(fed)]),
                          "captured PCM is sent once without artificial padding")
         self.assertTrue(any(event == "partial" and payload.get("text") == "Sim, pode continuar."
                             for event, payload in events))
         self.assertEqual([payload["text"] for event, payload in events if event == "user"],
                          ["Sim, pode continuar."])
+        self.assertEqual(nemotron.starts, 1)
 
     def test_visible_partial_is_delivered_when_final_flush_is_empty(self):
         mod = load_worker()
@@ -339,18 +356,31 @@ class WorkerLoopRecoveryTest(unittest.TestCase):
         self.assertIn(loud_block() * 6, b"".join(fed),
                       "finishing playback must not erase the beginning of the user's speech")
 
-    def test_greeting_stays_with_following_question_for_synthesis(self):
+    def test_short_greeting_reaches_synthesis_immediately(self):
         mod = load_worker()
         splitter = mod.SentenceSplitter()
-        self.assertEqual(splitter.feed("Olá!"), [])
-        self.assertEqual(splitter.feed(" Como posso ajudar hoje?"), ["Olá! Como posso ajudar hoje?"])
+        self.assertEqual(splitter.feed("Olá!"), ["Olá!"])
+        self.assertEqual(splitter.feed(" Como posso ajudar hoje?"), ["Como posso ajudar hoje?"])
         self.assertEqual(splitter.flush(), "")
 
     def test_short_standalone_reply_is_not_lost(self):
         mod = load_worker()
         splitter = mod.SentenceSplitter()
-        self.assertEqual(splitter.feed("Olá!"), [])
-        self.assertEqual(splitter.flush(), "Olá!")
+        self.assertEqual(splitter.feed("Olá!"), ["Olá!"])
+        self.assertEqual(splitter.flush(), "")
+
+    def test_clean_for_speech_preserves_libra_inline_tags(self):
+        mod = load_worker()
+        cleaned = mod.clean_for_speech("**<chuckle>** Ah, vamos lá! <laugh> Quer mais uma?")
+        self.assertEqual(cleaned, "<chuckle> Ah, vamos lá! <laugh> Quer mais uma?")
+        self.assertEqual(
+            mod.clean_for_speech("<chuckle> Ah, vamos lá! <laugh> Quer mais uma?", tag_limit=1),
+            "<chuckle> Ah, vamos lá! Quer mais uma?",
+        )
+        self.assertEqual(
+            mod.clean_for_speech("<chuckle> Ah, vamos lá! <laugh> Quer mais uma?", tag_limit=0),
+            "Ah, vamos lá! Quer mais uma?",
+        )
 
     def test_tts_language_preserves_auto_and_all_configured_languages(self):
         mod = load_worker()
@@ -468,7 +498,8 @@ class WorkerLoopRecoveryTest(unittest.TestCase):
             mod, FakeMic([loud_block() for _ in range(16)], sleep=0.02),
             player, nemotron, gate=FakeGate([]), assistant_active=True, barge_in=True, stream_open=True)
         run_loop(worker, seconds=1.0)
-        self.assertEqual(nemotron.starts, 1, "recognition stays continuous even while echo is rejected")
+        self.assertEqual(nemotron.starts, 0, "echo must not open a recognition stream")
+        self.assertEqual(nemotron.feeds, 0, "echo must never reach the recognizer")
         self.assertTrue(worker.assistant_active, "echo alone must not cancel the assistant")
         self.assertFalse(player.stopped)
 
@@ -543,6 +574,7 @@ class WorkerLoopRecoveryTest(unittest.TestCase):
         blocks = [loud] * 2 + [quiet] * 8
         nemotron = FakeNemotron()
         nemotron.feed = lambda block: "Bom dia, tudo bem." if block == loud else "Bom dia, tudo bem."
+        nemotron.finalize = lambda: "Bom dia, tudo bem."
         worker = make_worker(
             mod, FakeMic(blocks, sleep=0.002), FakePlayer(busy=False, idle=True), nemotron,
             gate=None, assistant_active=False)
@@ -551,7 +583,6 @@ class WorkerLoopRecoveryTest(unittest.TestCase):
         delivered = [payload["text"] for event, payload in events if event == "user"]
         self.assertEqual(delivered, ["Bom dia, tudo bem."])
         self.assertEqual(nemotron.starts, 1)
-        self.assertEqual(getattr(nemotron, "finalizes", 0), 0)
 
     def test_vad_flicker_during_speech_does_not_cut_utterance(self):
         mod = load_worker()
@@ -566,7 +597,48 @@ class WorkerLoopRecoveryTest(unittest.TestCase):
             nemotron, gate=FakeGate(verdicts), assistant_active=False)
         run_loop(worker, seconds=2.0)
         self.assertEqual(nemotron.starts, 1, "utterance must not be cut and reopened")
-        self.assertEqual(getattr(nemotron, "finalizes", 0), 0, "silence must never finalize the recognition stream")
+        self.assertEqual(nemotron.finalizes, 1, "a turn finalizes its own stream exactly once")
+
+    def test_assistant_playback_never_reaches_recognizer_without_barge_in(self):
+        mod = load_worker()
+        events = []
+        mod.emit = lambda event, **payload: events.append((event, payload))
+        player = FakePlayer(busy=True, idle=False)
+        nemotron = FakeNemotron()
+        worker = make_worker(
+            mod, FakeMic([loud_block() for _ in range(16)], sleep=0.005),
+            player, nemotron, gate=FakeGate([True] * 16),
+            assistant_active=True, barge_in=False, stream_open=True)
+        run_loop(worker, seconds=0.3)
+        self.assertEqual(nemotron.starts, 0, "assistant audio must not open STT")
+        self.assertEqual(nemotron.feeds, 0, "assistant audio must never be fed to STT")
+        self.assertEqual([e for e, _ in events if e == "user"], [])
+        self.assertTrue(worker.assistant_active)
+
+    def test_playback_end_discards_unconfirmed_echo_and_resets_vad(self):
+        mod = load_worker()
+        events = []
+        mod.emit = lambda event, **payload: events.append((event, payload))
+        player = FakePlayer(busy=False, idle=False)
+        nemotron = FakeNemotron()
+        gate = FakeGate([True] * 16)
+
+        def drive_playback(index):
+            if index == 4:
+                player._busy = True
+            elif index == 8:
+                player._busy = False
+                player._idle = True
+
+        worker = make_worker(
+            mod, ScriptedMic([loud_block() for _ in range(12)], on_read=drive_playback),
+            player, nemotron, gate=gate,
+            assistant_active=True, barge_in=False, stream_open=False)
+        run_loop(worker, seconds=0.5)
+        self.assertGreaterEqual(gate.resets, 1, "discarding must reset the VAD")
+        self.assertGreaterEqual(nemotron.cancels, 1, "discarded stream must be cancelled")
+        self.assertEqual(nemotron.finalizes, 0, "unconfirmed echo must not be finalized")
+        self.assertEqual([p for e, p in events if e == "user"], [])
 
 
 if __name__ == "__main__":

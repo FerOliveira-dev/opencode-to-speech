@@ -54,6 +54,7 @@ const settings = {
         libraSampleText: { type: "string" },
         libraGpu: { type: ["integer", "null"] },
         conversationModel: { type: "string" },
+        liveSounds: { type: "boolean" },
       },
       additionalProperties: false,
     },
@@ -172,6 +173,36 @@ export const Voice = Rpc.define({
         additionalProperties: false,
       },
       output: empty,
+    },
+    streamController: {
+      input: {
+        type: "object",
+        properties: {
+          requestID: { type: "string" },
+          prompt: { type: "string" },
+          system: { type: "string" },
+          user: { type: "string" },
+          model: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              providerID: { type: "string" },
+              variant: { type: "string" },
+            },
+            required: ["id", "providerID"],
+            additionalProperties: false,
+          },
+        },
+        required: ["requestID", "prompt", "model"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { text: { type: "string" } },
+        required: ["text"],
+        additionalProperties: false,
+      },
+      errors: { provider_error: providerError, unsupported: providerError },
     },
     assistantTurn: {
       input: {
@@ -419,5 +450,17 @@ export const Voice = Rpc.define({
       },
     },
   },
-  events: {},
+  events: {
+    controllerDelta: {
+      schema: {
+        type: "object",
+        properties: {
+          requestID: { type: "string" },
+          delta: { type: "string" },
+        },
+        required: ["requestID", "delta"],
+        additionalProperties: false,
+      },
+    },
+  },
 })

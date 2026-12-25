@@ -14,6 +14,15 @@ export interface ConversationBackend {
   setVolume?(volume: number): void
 }
 
+export interface ConversationSounds {
+  start(): void
+  stop(): void
+}
+
+export interface ConversationOptions {
+  sounds?: Partial<ConversationSounds>
+}
+
 export interface ConversationController {
   readonly state: { phase: ConversationPhase; error: string; muted: boolean; level: number; transcript: string }
   active(): boolean
@@ -30,11 +39,41 @@ export interface ConversationController {
   dispose(): void
 }
 
-export function createConversationController(rt: Runtime): ConversationController {
+export function createConversationController(rt: Runtime, options: ConversationOptions = {}): ConversationController {
   const state = { phase: "idle" as ConversationPhase, error: "", muted: false, level: 0, transcript: "" }
+  const sounds = options.sounds
   let backend: ConversationBackend | null = null
   let disposed = false
   let generation = 0
+  // True from the moment the live session actually becomes active until it
+  // returns to idle or errors. Guards start/stop chimes against cancelled or
+  // failed startups and against intermediate busy phases.
+  let live = false
+
+  function play(cue: "start" | "stop"): void {
+    try {
+      sounds?.[cue]?.()
+    } catch {
+      // Sound is decorative; never let it block conversation state changes.
+    }
+  }
+
+  function apply(phase: ConversationPhase, error = ""): void {
+    const wasActive = active()
+    const previousPhase = state.phase
+    state.phase = phase
+    state.error = error
+    if (active() && !wasActive) {
+      live = true
+      // The microphone mute is the user's "quiet" switch in live mode.
+      if (!state.muted) play("start")
+    } else if (phase === "idle") {
+      if (live && previousPhase !== "idle" && !state.muted) play("stop")
+      live = false
+    } else if (phase === "error") {
+      live = false
+    }
+  }
 
   function active(): boolean {
     return state.phase === "listening" || state.phase === "thinking" || state.phase === "speaking"
@@ -56,21 +95,19 @@ export function createConversationController(rt: Runtime): ConversationControlle
   async function start(): Promise<void> {
     if (disposed || busy() || active()) return
     const version = ++generation
-    state.phase = "starting"
-    state.error = ""
     state.muted = false
     state.level = 0
     state.transcript = ""
+    apply("starting")
     notify()
     try {
       if (!backend) throw new Error("A conversa por voz ainda não está conectada ao motor de áudio.")
       await backend.start()
       if (disposed || version !== generation) return
-      state.phase = "listening"
+      apply("listening")
     } catch (error) {
       if (disposed || version !== generation) return
-      state.phase = "error"
-      state.error = errorMessage(error)
+      apply("error", errorMessage(error))
       rt.toastError(state.error)
       try { await backend?.stop() } catch { /* ignore */ }
     }
@@ -81,7 +118,7 @@ export function createConversationController(rt: Runtime): ConversationControlle
     if (disposed || state.phase === "idle") return
     const force = state.phase === "stopping"
     const version = ++generation
-    state.phase = "stopping"
+    apply("stopping")
     notify()
     try {
       await backend?.stop(force)
@@ -89,8 +126,9 @@ export function createConversationController(rt: Runtime): ConversationControlle
       // Stopping must always return the control to idle.
     }
     if (disposed || version !== generation) return
-    state.phase = "idle"
-    state.error = ""
+    // apply() plays the stop chime before the mute flag is cleared, so a
+    // muted session stays silent through teardown as well.
+    apply("idle")
     state.muted = false
     state.level = 0
     state.transcript = ""
@@ -112,8 +150,7 @@ export function createConversationController(rt: Runtime): ConversationControlle
     setPhase(phase, error = "") {
       if (disposed) return
       if (state.phase === phase && state.error === error) return
-      state.phase = phase
-      state.error = error
+      apply(phase, error)
       notify()
     },
     start,

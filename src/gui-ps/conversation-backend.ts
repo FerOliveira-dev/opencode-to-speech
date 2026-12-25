@@ -1,14 +1,14 @@
 // @ts-nocheck
 // Bridges the conversation control to the resident Python audio worker and to
 // an independent voice controller that delegates actions to the current agent.
-// The session model is never changed and no additional session is created.
+// A session is opened when none is routed, and the session model is never changed.
 
 import { errorMessage, type Runtime } from "./core"
 import type { ConversationController } from "./conversation"
 import { loadConversationModels } from "./conversation-model"
 import { createVoiceDirector } from "./voice-director"
 import { voiceSessionContext } from "./voice-session-context"
-import { createSessionVoiceHistory } from "./session-voice-history"
+import { createSessionVoiceHistory, FIRST_VOICE_ANCHOR, latestVoiceAnchor } from "./session-voice-history"
 
 type VoicePhase = "listening" | "thinking" | "speaking"
 
@@ -65,6 +65,8 @@ export function createConversationBackend(
   let pendingAgentResult = ""
   let directorRequests = 0
   let volumeOverride: number | null = null
+  const controllerStreamListeners = new Map<string, (delta: string) => void>()
+  let controllerStreamSequence = 0
 
   let promptStartedAt = 0
   let firstTextSeen = false
@@ -84,8 +86,31 @@ export function createConversationBackend(
   }
 
   async function ensureSession(version: number) {
-    const target = S.Sessions.Routed()
-    if (!target?.id) throw new Error("Abra uma sessão existente para iniciar a conversa por voz.")
+    let target = S.Sessions.Routed()
+    if (!target?.id) {
+      const tab = S.Tabs.List().find((item: any) => item.active && item.kind === "draft")
+      const newServer = tab?.server || "local"
+      let directory = tab?.directory || ""
+      try { directory = directory || S.Composer.Directory?.() || "" } catch { /* optional */ }
+      const opts = {
+        timeout: 30,
+        ...(directory ? { directory } : {}),
+        ...(newServer !== "local" ? { server: newServer } : {}),
+      }
+      const selected = composerModel()
+      const created = await S.Server.RequestAsync("POST", `${apiPrefix(newServer)}/api/session`, {
+        title: "Conversa por voz",
+        ...(directory ? { location: { directory } } : {}),
+        ...(selected ? { model: { id: selected.modelID, providerID: selected.providerID, ...(selected.variant ? { variant: selected.variant } : {}) } } : {}),
+      }, opts)
+      if (version !== lifecycle || !starting || disposed) throw new Error("Conversa encerrada.")
+      if (!created?.ok) throw new Error(errorMessage(created?.error) || created?.text || "Não foi possível criar a sessão para a conversa por voz.")
+      const id = created.json?.data?.id
+      if (!id) throw new Error("Não foi possível criar a sessão para a conversa por voz.")
+      if (tab?.id && tab.kind === "draft") S.Tabs.Close?.(tab.id)
+      S.Tabs.Open({ sessionId: String(id), server: newServer })
+      target = { id: String(id), serverId: newServer, directory }
+    }
     const nextServer = target.serverId || "local"
     if (sessionId !== target.id || server !== nextServer) hasHistory = false
     sessionId = String(target.id)
@@ -120,18 +145,71 @@ export function createConversationBackend(
         // Agent task results already live in the session timeline as the real
         // assistant reply; only spoken turns are added there by the voice module.
         if (role !== "user" && role !== "voice") return
+        // Freeze the timeline anchor when the utterance is recorded. Rune's
+        // Timeline.Turns only covers loaded pages, so recomputing this later
+        // would move old utterances to the latest visible turn.
+        const anchor = latestVoiceAnchor(S, historyTarget.sessionID) || FIRST_VOICE_ANCHOR
         historyWrites = historyWrites.then(() =>
-          historyStore.append(role, text),
+          historyStore.append(role, text, anchor),
         ).then(() => {
           options.historyUpdated?.(historyTarget.server, historyTarget.sessionID)
         }, () => {
           rt.toastError("Não foi possível salvar uma fala da conversa por voz.")
         })
       },
-      async generate(prompt) {
+      async generate(prompt, streaming?: { onDelta?: (delta: string) => void; system?: string; user?: string }) {
         const started = Date.now()
+        const modelPayload = { id: model.modelID, providerID: model.providerID, ...(model.variant ? { variant: model.variant } : {}) }
+        const logTiming = (streamed: boolean) => {
+          void rt.rpc("debugLog", {
+            message: `voice timing stage=controller-generate ms=${Date.now() - started} prompt-chars=${prompt.length} model=${model.providerID}/${model.modelID} stream=${streamed}`,
+          }).catch(() => {})
+        }
+        const onDelta = typeof streaming?.onDelta === "function" ? streaming.onDelta : null
+        if (onDelta) {
+          const requestID = `ctrl_${++controllerStreamSequence}_${Date.now()}`
+          let received = false
+          controllerStreamListeners.set(requestID, (delta) => {
+            if (!received) {
+              void rt.rpc("debugLog", {
+                message: `voice timing stage=controller-first-token ms=${Date.now() - started} prompt-chars=${prompt.length}`,
+              }).catch(() => {})
+            }
+            received = true
+            onDelta(delta)
+          })
+          let streamTimer: any
+          try {
+            const deadline = new Promise<never>((_resolve, reject) => {
+              const expired = () => reject(new Error("O modelo de voz não respondeu em 20 segundos. Você pode tentar novamente ou encerrar."))
+              if (typeof task !== "undefined") void task.wait(20).then(expired)
+              else streamTimer = setTimeout(expired, 20_000)
+            })
+            const streamRequest = {
+              requestID, prompt, model: modelPayload,
+              ...(typeof streaming?.system === "string" ? { system: streaming.system } : {}),
+              ...(typeof streaming?.user === "string" ? { user: streaming.user } : {}),
+            }
+            const result = await Promise.race([
+              rt.rpc("streamController", streamRequest, { timeout: 20 }),
+              deadline,
+            ])
+            if (typeof result?.text === "string") {
+              logTiming(true)
+              return result.text
+            }
+            throw new Error("O controlador de voz não respondeu.")
+          } catch (error) {
+            if (received) throw error
+            // Providers without chat-completions streaming (or an older
+            // server plugin) keep working through the stateless endpoint.
+          } finally {
+            controllerStreamListeners.delete(requestID)
+            if (streamTimer !== undefined) clearTimeout(streamTimer)
+          }
+        }
         const attempt = () => S.Server.RequestAsync("POST", `${apiPrefix(server)}/api/experimental/generate/text`, {
-          prompt, model: { id: model.modelID, providerID: model.providerID, ...(model.variant ? { variant: model.variant } : {}) },
+          prompt, model: modelPayload,
         }, { ...requestOpts, timeout: 20 })
         let timer: any
         const deadline = new Promise<never>((_resolve, reject) => {
@@ -155,9 +233,7 @@ export function createConversationBackend(
           }
         } finally {
           if (timer !== undefined) clearTimeout(timer)
-          void rt.rpc("debugLog", {
-            message: `voice timing stage=controller-generate ms=${Date.now() - started} prompt-chars=${prompt.length} model=${model.providerID}/${model.modelID}`,
-          }).catch(() => {})
+          logTiming(false)
         }
         if (!response?.ok || typeof response.json?.data?.text !== "string") {
           throw new Error(errorMessage(response?.error) || response?.text || "O controlador de voz não respondeu.")
@@ -171,7 +247,7 @@ export function createConversationBackend(
         // updates the view. Read the bound URL, never retarget from the UI.
         const response = await S.Server.RequestAsync("GET", `${url}/context`, undefined, requestOpts)
         if (!response?.ok || !Array.isArray(response.json?.data)) throw new Error("Não foi possível consultar a sessão atual.")
-        const context = { sessionID: sessionId, directory, ...voiceSessionContext(response.json.data, expanded ? 64000 : 20000) }
+        const context = { sessionID: sessionId, directory, ...voiceSessionContext(response.json.data, expanded ? 64000 : 6000) }
         void rt.rpc("debugLog", {
           message: `voice timing stage=session-context ms=${Date.now() - started} context-chars=${JSON.stringify(context).length}`,
         }).catch(() => {})
@@ -181,6 +257,14 @@ export function createConversationBackend(
         if (!active || disposed) return
         sendAssistantText(text)
         emitCmd({ cmd: final ? "assistant-end" : "assistant-flush" })
+      },
+      speakDelta(text) {
+        if (!active || disposed) return
+        sendAssistantText(text)
+      },
+      cancelSpeech() {
+        if (!active || disposed) return
+        emitCmd({ cmd: "assistant-cancel" })
       },
       delegate: delegatePrompt,
       async interrupt() {
@@ -294,6 +378,13 @@ export function createConversationBackend(
     })
     listen(S.Server.OnEvent("session.execution.", { server: "*" }), (event: any) => {
       try { onExecutionEvent(event) } catch (error) { rt.toastError(errorMessage(error)) }
+    })
+    listen(S.Server.OnEvent("rpc.opencode-to-speech.rpc.controllerDelta", { server: "*" }), (event: any) => {
+      const data = event?.data ?? event
+      if (!data || typeof data.requestID !== "string" || typeof data.delta !== "string") return
+      const listener = controllerStreamListeners.get(data.requestID)
+      if (!listener) return
+      try { listener(data.delta) } catch (error) { rt.toastError(errorMessage(error)) }
     })
   }
 

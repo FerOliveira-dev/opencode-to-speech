@@ -3,10 +3,10 @@ import { isVoiceTimelineMetadata } from "../conversation-timeline.ts"
 // A bounded snapshot of the actual agent context, not just the spoken turns.
 // Keep the initial request and latest compaction alongside recent work. Never
 // forward private reasoning, opaque provider state or binary attachments.
-export function voiceSessionContext(messages: any[], budget = 20000) {
+export function voiceSessionContext(messages: any[], budget = 6000) {
   const compact = budget <= 20000
-  const textLimit = compact ? 2400 : 8000
-  const toolLimit = compact ? 600 : 1600
+  const textLimit = compact ? 500 : 8000
+  const toolLimit = compact ? 120 : 1600
   let latestAnswer = -1
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]
@@ -30,8 +30,8 @@ export function voiceSessionContext(messages: any[], budget = 20000) {
     // receives them through its own history, not as chat session context.
     if (message.type === "synthetic" && isVoiceTimelineMetadata(message.metadata)) continue
     // Preserve the latest readable result, while older context stays compact.
-    const messageTextLimit = index === latestAnswer ? 8000 : textLimit
-    let text = short(message.text, messageTextLimit) || short(message.summary, compact ? 6000 : 8000)
+    const messageTextLimit = index === latestAnswer ? (compact ? 4500 : 8000) : textLimit
+    let text = short(message.text, messageTextLimit) || short(message.summary, compact ? 600 : 8000)
     const tools: any[] = []
     if (message.type === "assistant" && Array.isArray(message.content)) {
       text = message.content.filter((part: any) => part?.type === "text")
@@ -56,7 +56,7 @@ export function voiceSessionContext(messages: any[], budget = 20000) {
     if (!text && !tools.length) continue
     const value = {
       id: message.id, role: message.type, text,
-      ...(tools.length ? { tools: tools.slice(-4) } : {}),
+      ...(tools.length ? { tools: tools.slice(compact ? -1 : -4) } : {}),
       ...(Array.isArray(message.files) ? {
         files: message.files.map((file: any) => ({ name: file.name, uri: file.uri })).slice(0, 12),
       } : {}),

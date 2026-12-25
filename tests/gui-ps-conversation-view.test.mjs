@@ -34,13 +34,12 @@ test("clouds wander on both axes with bounded, continuous motion", () => {
     }
     prev = clouds.map((c) => ({ x: c.x, y: c.y }))
   }
-  // Amplitudes sum to ~4.9/3.7 points per axis at full gain; the clouds live in
-  // a 90px orb clipped at radius 45, so this range reads as drifting inside it.
-  assert.ok(maxX > 2 && maxX < 6, `horizontal wander bounded and visible: ${maxX}`)
-  assert.ok(maxY > 1.5 && maxY < 5, `vertical wander present: ${maxY}`)
-  // Peak speed is amplitude × angular frequency ≈ 4 px/s; a 0.05 s sample must
-  // never jump more than a fraction of a pixel, which rules out hard resets.
-  assert.ok(maxStep < 0.5, `consecutive frames stay continuous: ${maxStep}`)
+  // Amplitudes sum to ~16/12 points per axis; the clouds live in a 90px orb
+  // clipped at radius 45, so this range reads as clearly drifting inside it.
+  assert.ok(maxX > 9 && maxX < 20, `horizontal wander bounded and visible: ${maxX}`)
+  assert.ok(maxY > 6 && maxY < 16, `vertical wander present: ${maxY}`)
+  // Peak speed stays smooth at a 0.05 s sample, ruling out hard resets.
+  assert.ok(maxStep < 1.5, `consecutive frames stay continuous: ${maxStep}`)
 })
 
 test("each cloud wanders on both axes, changing direction often", () => {
@@ -59,29 +58,30 @@ test("each cloud wanders on both axes, changing direction often", () => {
       }
       prev = c
     }
-    assert.ok(maxX > 2, `cloud ${ci} travels horizontally: ${maxX}`)
-    assert.ok(maxY > 1.5, `cloud ${ci} also travels vertically: ${maxY}`)
+    assert.ok(maxX > 8, `cloud ${ci} travels horizontally: ${maxX}`)
+    assert.ok(maxY > 5, `cloud ${ci} also travels vertically: ${maxY}`)
     assert.ok(flipsX >= 8 && flipsY >= 8, `cloud ${ci} keeps changing direction (${flipsX}x, ${flipsY}y per minute)`)
   }
 })
 
-test("audio level amplifies the wander without changing its shape", () => {
+test("speech intensity scales the wander without changing its shape", () => {
   for (let t = 0; t < 30; t += 0.21) {
-    const quiet = orbCloudDrift(t, 0)
-    const loud = orbCloudDrift(t, 1)
+    const calm = orbCloudDrift(t, 0.05)
+    const speaking = orbCloudDrift(t, 1)
     for (let i = 0; i < 2; i++) {
-      assert.ok(Math.abs(loud[i].x) >= Math.abs(quiet[i].x) - 1e-9, "louder audio never shrinks the drift")
-      assert.ok(Math.abs(loud[i].rotate) >= Math.abs(quiet[i].rotate) - 1e-9)
+      assert.ok(Math.abs(speaking[i].x) >= Math.abs(calm[i].x) - 1e-9, "speaking never shrinks the drift")
+      assert.ok(Math.abs(speaking[i].y) >= Math.abs(calm[i].y) - 1e-9)
+      assert.ok(Math.abs(speaking[i].rotate) >= Math.abs(calm[i].rotate) - 1e-9)
     }
   }
-  const quiet = orbCloudDrift(4.2, 0)[0]
-  const loud = orbCloudDrift(4.2, 1)[0]
-  assert.ok(Math.abs(loud.x / quiet.x - (0.8 + 0.4) / 0.8) < 0.01, "gain scales by level")
+  const calm = orbCloudDrift(4.2, 0.05)[0]
+  const speaking = orbCloudDrift(4.2, 1)[0]
+  assert.ok(Math.abs(speaking.x / calm.x - 20) < 0.01, "intensity scales the drift linearly")
 })
 
-test("silence still leaves the clouds breathing", () => {
-  const still = orbCloudDrift(0, 0)[0]
-  const later = orbCloudDrift(2.5, 0)[0]
-  assert.notEqual(still.x, later.x, "level 0 does not freeze the pose")
-  assert.ok(Math.abs(still.y) + Math.abs(later.y) > 0.5, "there is motion even when quiet")
+test("resting drift keeps only a barely perceptible sway", () => {
+  const still = orbCloudDrift(0, 0.05)[0]
+  const later = orbCloudDrift(2.5, 0.05)[0]
+  assert.notEqual(still.x, later.x, "resting pose still eases slowly")
+  assert.ok(Math.hypot(later.x - still.x, later.y - still.y) < 1, "resting motion stays barely visible")
 })

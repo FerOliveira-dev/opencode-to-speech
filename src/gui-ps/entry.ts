@@ -13,6 +13,7 @@ import { shortcutIconButton } from "./shortcut-tooltip"
 import { installComposerControls } from "./composer-controls"
 import { createConversationController } from "./conversation"
 import { createConversationBackend } from "./conversation-backend"
+import { createLiveSoundPlayer } from "./live-sound"
 import { createSettingsPage } from "./settings-view"
 import { installVoiceDraft } from "./voice-draft-view"
 
@@ -21,7 +22,8 @@ module.exports = plugin.defineWindow((ctx) => {
   const rt = createRuntime(ctx)
   const dictate = createDictationController(rt)
   const player = createPlayer(rt)
-  const conversation = createConversationController(rt)
+  const liveSound = createLiveSoundPlayer(rt)
+  const conversation = createConversationController(rt, { sounds: liveSound })
   const voiceDraft = installVoiceDraft(rt)
   const conversationLocked = () => conversation.active() || conversation.busy()
   rt.conversationLocked = conversationLocked
@@ -292,9 +294,8 @@ module.exports = plugin.defineWindow((ctx) => {
           icon: "icon-wave-audio",
           label,
           help: label,
-          pressed: on,
           disabled: !rt.settings.enabled || conversationLocked(),
-          variant: "ghost-muted",
+          variant: on ? "ghost" : "ghost-muted",
           size: "small",
           keybind: `${ctx.id}.toggle-autospeak`,
           onPress: () => {

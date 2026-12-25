@@ -10,7 +10,7 @@ test("the latest news result retains its ending in the default compact context",
     { id: "news", type: "assistant", content: [{ type: "text", text: news }] },
   ])
   assert.equal(result.messages.at(-1).text, news)
-  assert.equal(result.messages[0].text.length, 2400)
+  assert.equal(result.messages[0].text.length, 500)
 })
 
 test("session snapshot includes user requests, summaries and tool results without reasoning", () => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { conversationModels, loadConversationModels } from "../src/gui-ps/conversation-model.ts"
+import { conversationModels, filterConversationModels, loadConversationModels } from "../src/gui-ps/conversation-model.ts"
 
 test("voice model options include every enabled chat model, including local providers without variants", () => {
   const models = [
@@ -59,6 +59,34 @@ test("voice model discovery falls back when the routed location returns no model
   })
   assert.deepEqual(options.map((option) => option.value), ["llama-cpp/Gemma4-12B-IQ4_XS-think-off"])
   assert.equal(calls.length, 2)
+})
+
+test("voice model filter matches names, providers and multiple terms without case or accents", () => {
+  const options = [
+    { value: "llama-cpp/Gemma4-26B-A4B", label: "Gemma 4 26B A4B · llama-cpp" },
+    { value: "github-copilot/claude-opus-5.6", label: "Claude Opus 5.6 · github-copilot" },
+    { value: "openrouter/claude-sonnet-5.6", label: "Claude Sonnet 5.6 · openrouter" },
+    { value: "openrouter/hy4.1-flash", label: "Hy4.1 flash · openrouter" },
+  ]
+  assert.equal(filterConversationModels(options, ""), options)
+  assert.equal(filterConversationModels(options, "   "), options)
+  assert.deepEqual(
+    filterConversationModels(options, "claude").map((option) => option.value),
+    ["github-copilot/claude-opus-5.6", "openrouter/claude-sonnet-5.6"],
+  )
+  assert.deepEqual(
+    filterConversationModels(options, "CLAUDE sonnet").map((option) => option.value),
+    ["openrouter/claude-sonnet-5.6"],
+  )
+  assert.deepEqual(
+    filterConversationModels(options, "gemma4-26b").map((option) => option.value),
+    ["llama-cpp/Gemma4-26B-A4B"],
+  )
+  assert.deepEqual(
+    filterConversationModels(options, "llama cpp").map((option) => option.value),
+    ["llama-cpp/Gemma4-26B-A4B"],
+  )
+  assert.deepEqual(filterConversationModels(options, "nao-existe"), [])
 })
 
 test("voice model options tolerate missing enabled flags, modelID aliases and bare arrays", () => {

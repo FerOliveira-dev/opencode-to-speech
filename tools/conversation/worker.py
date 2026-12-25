@@ -39,11 +39,16 @@ import numpy as np
 from audio_io import Microphone, Player
 from echo_cancel import EchoCanceller
 from nemotron_client import NemotronClient
-from continuous_stt import ContinuousRecognizer
+from continuous_stt import TurnRecognizer
 from tts_client import ResidentTtsClient, libra_style_info
 
 _MARKDOWN = re.compile(r"[*_`#>]+")
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_LIBRA_TAGS = re.compile(
+    r"<(?:laugh|chuckle|giggle|snicker|sigh|gasp|breath|heavy breath|exhales|phew|"
+    r"short pause|long pause|cough|throat-clearing|sneeze|yawn|sob|cry|whimper|groan|tsk|shout)>",
+    re.IGNORECASE,
+)
 
 _write_lock = threading.Lock()
 
@@ -236,11 +241,21 @@ class CapturedPreRoll:
         return iter(self.blocks)
 
 
-def clean_for_speech(text):
+def clean_for_speech(text, tag_limit=None):
+    tags = []
+
+    def protect_tag(match):
+        if tag_limit is not None and len(tags) >= tag_limit:
+            return " "
+        tags.append(match.group(0).lower())
+        return f"\ue000{len(tags) - 1}\ue001"
+
+    text = _LIBRA_TAGS.sub(protect_tag, text)
     text = _LINK.sub(r"\1", text)
     text = re.sub(r"https?://\S+", "", text)
     text = _MARKDOWN.sub("", text)
     text = re.sub(r"\s+", " ", text)
+    text = re.sub(r"\ue000(\d+)\ue001", lambda match: tags[int(match.group(1))], text)
     return text.strip()
 
 
@@ -306,11 +321,6 @@ class SentenceSplitter:
     def _cut(self, text):
         for match in re.finditer(r"[.!?…]+[\"')\]]*(?=\s|$)", text):
             end = match.end()
-            # Keep a very short greeting with the following sentence instead
-            # of synthesizing "Olá!" alone. flush() still sends a short
-            # complete reply when no continuation arrives.
-            if end < 24:
-                continue
             return text[:end], text[end:].lstrip()
         newline = re.search(r"\n+", text)
         if newline:
@@ -407,6 +417,7 @@ class ConversationWorker:
         self.turn_thread = None
         self.segment_queue = None
         self.splitter = None
+        self.tags_left = 1
         self.stream_open = False
         self.assistant_active = False
         self.assistant_ended_at = 0.0
@@ -467,6 +478,7 @@ class ConversationWorker:
             self.assistant_active = True
             self.stream_open = True
             self.splitter = SentenceSplitter()
+            self.tags_left = 1
             self.segment_queue = queue.Queue()
             self.player.begin_generation(gen)
             self.turn_thread = threading.Thread(
@@ -559,7 +571,9 @@ class ConversationWorker:
     def _speak(self, segment, gen, cancel, lang=None):
         if cancel.is_set() or gen != self.generation:
             return
-        text = clean_for_speech(segment)
+        limit = getattr(self, "tags_left", 1)
+        text = clean_for_speech(segment, tag_limit=limit)
+        self.tags_left = max(0, limit - len(_LIBRA_TAGS.findall(text)))
         if not text or not any(ch.isalnum() for ch in text):
             return
 
@@ -732,7 +746,7 @@ class ConversationWorker:
                     and not self.stop_event.is_set()):
                 emit("partial", text=text)
 
-        recognition = ContinuousRecognizer(
+        recognition = TurnRecognizer(
             self.nemotron, self.mic.rate, self._stt_lang(), self.stop_event,
             on_partial=partial)
         try:
@@ -741,7 +755,7 @@ class ConversationWorker:
                 return
             debug_log(f"[barge] ready: aec={self.aec is not None} barge_in={self.barge_in} "
                       f"rate={self.mic.rate} gate={self.voice_gate is not None} threshold={threshold:.1f} "
-                      f"stt=continuous capture={getattr(self, 'capture', None) is not None}")
+                      f"stt=per-turn capture={getattr(self, 'capture', None) is not None}")
             emit("ready", rate=self.mic.rate, aec=self.aec is not None, barge_in=bool(self.barge_in))
             self._capture_loop(threshold, recognition)
         finally:
@@ -779,6 +793,26 @@ class ConversationWorker:
         level_at = 0.0
         last_level = -1.0
 
+        def discard_utterance(reason):
+            nonlocal user_active, user_confirmed, loud_run, loud_run_time
+            nonlocal voice_run, voice_seen, barge_voice_confirmed, loud_accum
+            debug_log(f"[barge] abort {reason}")
+            recognition.discard()
+            if capture is not None:
+                capture.mark_abort(reason)
+            if self.voice_gate is not None:
+                self.voice_gate.reset()
+            user_active = False
+            user_confirmed = False
+            loud_run = 0
+            loud_run_time = 0.0
+            voice_run = 0
+            voice_seen = False
+            barge_voice_confirmed = False
+            loud_accum = 0.0
+            pre_roll.clear()
+            emit("partial", text="")
+
         while not self.stop_event.is_set():
             completed = recognition.completed()
             if completed is not None:
@@ -786,7 +820,9 @@ class ConversationWorker:
                 debug_log(f"[transcript] continuous-turn chars={len(final_text)}")
                 if (final_text and not self.microphone_muted.is_set()
                         and generation == self.microphone_generation):
-                    emit("timing", stage="speech-to-transcript", ms=(time.monotonic() - last_voice_at) * 1000)
+                    stt_ms = (time.monotonic() - last_voice_at) * 1000
+                    debug_log(f"[timing] speech-to-transcript ms={stt_ms:.0f}")
+                    emit("timing", stage="speech-to-transcript", ms=stt_ms)
                     has_history = True
                     if initiative_enabled:
                         initiative_left = initiative_max
@@ -855,10 +891,10 @@ class ConversationWorker:
                 play_levels.clear()
                 now_done = time.monotonic()
                 if user_active and not user_confirmed:
-                    # Playback ending is not a microphone reset. Keep the
-                    # recognizer and already captured speech through this
-                    # transition instead of silently abandoning the utterance.
-                    user_confirmed = True
+                    # POC behaviour: an utterance that started while the
+                    # assistant was speaking but never confirmed a real
+                    # interruption is residual echo, never a user turn.
+                    discard_utterance("fim-da-reproducao-nao-confirmada")
                 cooldown_until = now_done + (0.2 if self.barge_in else 0.5)
                 if initiative_enabled:
                     idle_since = now_done
@@ -904,15 +940,13 @@ class ConversationWorker:
                     last_play_time = now
                     if not echo_cancelled or level < threshold:
                         play_levels.append(level)
-                # With AEC the echo is already removed from the capture, so
-                # the base threshold applies: raising it by the guard (up to
-                # +6 dB over the p90 of quiet blocks) made real speech look
-                # quiet and barge-in never accumulated. The guard only
-                # applies on the raw microphone.
-                if not echo_cancelled and args.echo_guard_db > 0 and (playing or now - last_play_time <= 0.25):
+                # Keep the residual-echo guard even with AEC, like the POC:
+                # before enough samples exist use the base threshold, then
+                # raise it above the measured residual echo.
+                if args.echo_guard_db > 0 and (playing or now - last_play_time <= 0.25):
                     effective_threshold = barge_threshold(
                         threshold, args.echo_guard_db, play_levels,
-                        require_measurement=True)
+                        require_measurement=not echo_cancelled)
             else:
                 play_levels.clear()
             loud = level >= effective_threshold
@@ -927,8 +961,8 @@ class ConversationWorker:
             # assistente toca de fato; depois disso o microfone volta a
             # acumular pré-buffer e pode abrir uma fala nova.
             if self.assistant_active and not self.barge_in and self.player.is_busy():
+                # Never feed assistant playback to the recognizer.
                 pre_roll.clear()
-                recognition.feed(block)
                 continue
 
             if now < cooldown_until and self.aec is None:
@@ -936,7 +970,7 @@ class ConversationWorker:
                 loud_run = 0
                 loud_run_time = 0.0
                 voice_run = 0
-                recognition.feed(block)
+                voice_seen = False
                 continue
 
             if not user_active:
@@ -970,7 +1004,8 @@ class ConversationWorker:
                               f"voice_run={voice_run} barge_in={self.barge_in} "
                               f"aec={self.aec is not None} opened={opened}")
                 if not opened:
-                    recognition.feed(block)
+                    # Buffered locally only; nothing reaches STT until the
+                    # turn is confirmed.
                     continue
                 user_active = True
                 utterance_generation = self.microphone_generation
@@ -987,10 +1022,10 @@ class ConversationWorker:
                           f"confirmed-ms={loud_run_time * 1000:.0f}")
                 if capture is not None:
                     capture.mark_onset(audio_clock, pre_roll.size)
-                # PCM before VAD confirmation has already reached the same
-                # recognizer. Select its text boundary, never replay its audio.
-                recognition.open_turn(audio_clock - pre_roll.size / (2 * rate), utterance_generation)
-                recognition.feed(block)
+                # POC behaviour: a fresh stream per utterance starts with the
+                # pre-roll (which already includes this block). No PCM before
+                # local confirmation has ever reached the recognizer.
+                recognition.open_turn(list(pre_roll), utterance_generation)
                 pre_roll.clear()
                 continue
 
@@ -1014,20 +1049,7 @@ class ConversationWorker:
                         self.cancel_assistant(announce=True)
                     elif (not loud and not voice_now) and (audio_clock - last_voice_audio >= (silence_s if not self.barge_in else 0.35)):
                         debug_log(f"[barge] abort unconfirmed utterance loud_accum={loud_accum:.3f}")
-                        if capture is not None:
-                            capture.mark_abort("interrupcao-nao-confirmada")
-                        if self.voice_gate is not None:
-                            self.voice_gate.reset()
-                        user_active = False
-                        user_confirmed = False
-                        loud_run = 0
-                        loud_run_time = 0.0
-                        voice_run = 0
-                        voice_seen = False
-                        barge_voice_confirmed = False
-                        loud_accum = 0.0
-                        recognition.discard()
-                        emit("partial", text="")
+                        discard_utterance("interrupcao-nao-confirmada")
                         continue
                 else:
                     user_confirmed = True
@@ -1035,8 +1057,8 @@ class ConversationWorker:
             if user_confirmed and audio_clock - last_voice_audio >= silence_s:
                 if self.voice_gate is not None:
                     self.voice_gate.reset()
-                # Queue a text boundary after all real PCM for this turn.
-                # Do not input_finished(), pad silence, cancel or recreate STT.
+                # Finalize this utterance's own recognition stream. The next
+                # turn will open a fresh stream instead of reusing this one.
                 recognition.commit_turn(last_voice)
                 if capture is not None:
                     capture.mark_commit()

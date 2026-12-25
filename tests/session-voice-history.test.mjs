@@ -73,7 +73,7 @@ test("voice history loads durable, pending and transient buffered turns without 
 test("appending a voice turn buffers it in session metadata without pending timeline notices", async () => {
   const { S, requests, session } = serverFixture()
   const store = createSessionVoiceHistory(S, "/session/bound", { timeout: 15 }, "bound")
-  await Promise.all([store.append("user", "Pergunta"), store.append("voice", "Resposta")])
+  await Promise.all([store.append("user", "Pergunta", "answer-1"), store.append("voice", "Resposta", "answer-1")])
   assert.equal(requests.some(request => request.method === "POST"), false)
   const patches = requests.filter(request => request.method === "PATCH")
   assert.equal(patches.length, 2)
@@ -85,11 +85,14 @@ test("appending a voice turn buffers it in session metadata without pending time
     ["voice", "Resposta"],
   ])
   assert.ok(buffered.every(entry => entry.id.startsWith("msg_voice_")))
+  assert.ok(buffered.every(entry => entry.anchor === "answer-1"))
   const reopened = createSessionVoiceHistory(S, "/session/bound", { timeout: 15 }, "bound")
-  assert.deepEqual((await reopened.load()).map(entry => [entry.role, entry.text]), [
+  const restored = await reopened.load()
+  assert.deepEqual(restored.map(entry => [entry.role, entry.text]), [
     ["user", "Pergunta"],
     ["voice", "Resposta"],
   ])
+  assert.ok(restored.every(entry => entry.anchor === "answer-1"))
 })
 
 test("failed buffer write surfaces and does not block following utterances", async () => {

@@ -20,6 +20,14 @@ test("audibly approved stock reply keeps its full speech text in prose and inlin
   assert.equal(cleanForSpeech(expected), expected)
 })
 
+test("Libra inline tags survive speech cleanup and are never read as words", () => {
+  const input = "<chuckle> Ah, vamos lá! <laugh> Quer mais uma?"
+  assert.equal(cleanForSpeech(input, "pt"), input)
+  assert.equal(cleanForSpeech(input, "en"), input)
+  assert.deepEqual(splitForSpeech(input, 20, "pt").map((chunk) => chunk.replace(/ /g, "")).join("|"), "<chuckle>Ah,vamoslá!|<laugh>Quermaisuma?")
+  assert.equal(cleanForSpeech("<b>Oi</b> <laugh> tudo bem?", "pt"), "Oi <laugh> tudo bem?")
+})
+
 test("tables are layout, never speech, with or without outer pipes", () => {
   const piped = "Resumo:\n\n| Arquivo | Status |\n|---|---|\n| src/a.ts | ok |\n| src/b.ts | falhou |\n\nFim."
   const bare = "Resumo:\n\nArquivo | Status\n--- | ---\na.ts | ok\nb.ts | falhou\n\nFim."

@@ -32,6 +32,7 @@ export function installComposerControls(rt: Runtime, dictate: Dictation, reading
 
   function controls() {
     const locked = conversationLocked()
+    const refreshTooltip = () => rt.refreshComposer?.(true)
     if (!active() && !locked) return [readingControl()].filter(Boolean)
     const state = dictate.state
     const buttons = []
@@ -52,11 +53,11 @@ export function installComposerControls(rt: Runtime, dictate: Dictation, reading
         label: muted ? "Ativar microfone da conversa" : "Silenciar microfone da conversa",
         pressed: muted, disabled: busy,
         onPress: () => conversation.toggleMuted(),
-      }))
+      }, false, false, refreshTooltip))
       buttons.push(conversationControl("voice-conversation", {
         icon: "stop", label: "Encerrar conversa por voz", disabled: false,
         onPress: () => { void conversation.stop() },
-      }, true, busy))
+      }, true, busy, refreshTooltip))
     } else if (state.phase === "recording") {
       buttons.push(button("voice-mic", {
         icon: "mic",
@@ -135,31 +136,28 @@ export function installComposerControls(rt: Runtime, dictate: Dictation, reading
       if (control) buttons.unshift(control)
     }
     if (conversation && !locked) {
-      const isActive = conversation.active()
-      const busy = conversation.busy()
-      buttons.push(button("voice-conversation", {
+      buttons.push(conversationControl("voice-conversation", {
         icon: "icon-wave-audio",
-        label: isActive ? "Encerrar conversa por voz" : "Iniciar conversa por voz",
-        help: isActive ? "Encerrar conversa por voz" : "Iniciar conversa por voz",
-        variant: isActive ? "danger" : "primary",
-        pressed: isActive,
-        disabled: busy,
+        label: "Iniciar conversa por voz",
+        disabled: conversation.busy(),
         onPress: () => {
           void conversation.toggle()
         },
-      }))
+      }, true, false, refreshTooltip))
     }
     return buttons
   }
 
   // Organic cloud drift clock. The plugin VM runs on the UI thread, so there is
   // no setInterval: like the read-aloud player's elapsed ticker, one cooperative
-  // task samples the wall clock every 0.1 s and rebuilds the orb pose. The loop
-  // re-checks activation and reduced motion after every wait, so it winds down
-  // by itself when the conversation ends or the user asks for calm UI.
+  // task samples the wall clock near 30 fps so the drift glides instead of
+  // stepping at a low cadence. The loop re-checks activation and reduced motion
+  // after every wait, so it winds down by itself when the conversation ends or
+  // the user asks for calm UI.
+  const DRIFT_INTERVAL_SECONDS = 1 / 30
   let driftTicker = 0
-  // A loop is already alive when this is set; refreshComposer runs on every
-  // level change, so the sync must not spawn a fresh task each time. The wall
+  // A loop is already alive when this is set; refreshComposer can run on every
+  // state change, so the sync must not spawn a fresh task each time. The wall
   // clock drives the pose, one running ticker is enough.
   let driftRunning = false
   // One log line per freeze episode and per run, so a stuck drift can be told
@@ -194,12 +192,12 @@ export function installComposerControls(rt: Runtime, dictate: Dictation, reading
       try {
         let announced = false
         while (current === driftTicker && conversation.active() && !reducedMotion()) {
-          await task.wait(0.1)
+          await task.wait(DRIFT_INTERVAL_SECONDS)
           if (current !== driftTicker || !conversation.active() || reducedMotion()) return
           // The host caches the composer region on its own epochs: a bare signal
           // redraws the window but does not re-evaluate slot content there. Go
-          // through refreshComposer — the hidden-pill bump every level change
-          // already uses — and fall back to a plain Fire when it is missing.
+          // through refreshComposer — the hidden-pill bump the toolbar already
+          // uses — and fall back to a plain Fire when it is missing.
           try {
             if (typeof rt.refreshComposer === "function") rt.refreshComposer(true)
             else rt.sig.Fire()
@@ -209,7 +207,7 @@ export function installComposerControls(rt: Runtime, dictate: Dictation, reading
           }
           if (!announced) {
             announced = true
-            logDrift("voice drift stage=active interval=0.1s")
+            logDrift("voice drift stage=active interval=1/30s")
           }
         }
       } catch { /* teardown */ }
@@ -222,7 +220,7 @@ export function installComposerControls(rt: Runtime, dictate: Dictation, reading
     at: "composer.before",
     order: 20,
     render: (view: any) => view.Memo("voice-conversation-stage",
-      `${rt.sig.Version()}|${conversation.state.phase}|${conversation.state.muted}|${conversation.state.level}|${conversation.state.transcript || ""}`,
+      `${rt.sig.Version()}|${conversation.state.phase}|${conversation.state.muted}|${conversation.state.transcript || ""}`,
       () => renderConversationOrb(conversation, conversation.active() && !reducedMotion())),
   }) : null
   syncDriftClock()
@@ -275,7 +273,6 @@ export function installComposerControls(rt: Runtime, dictate: Dictation, reading
       canReadLast(),
       conversation?.state.phase ?? "off",
       conversation?.state.muted ?? false,
-      conversation?.state.level ?? 0,
     ].join("|")
     if (next === signature && !force) return
     signature = next

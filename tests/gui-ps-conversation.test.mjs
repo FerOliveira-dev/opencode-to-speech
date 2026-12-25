@@ -29,6 +29,7 @@ function fixture(options = {}) {
   let owner = null
   let rpcCalls = []
   let created = 0
+  const openedTabs = []
   let modelNotFoundSent = false
   let sessionModel = { id: "original-model", providerID: "provider", variant: "high" }
   const savedHistory = options.savedHistory || []
@@ -48,6 +49,26 @@ function fixture(options = {}) {
           env: { PYTHONUNBUFFERED: "1", VOICE_CONVERSATION_TOKEN: "runtime-token" } }
       }
       if (method === "conversationEnded") return options.cleanupHangs ? new Promise(() => {}) : {}
+      if (method === "streamController") {
+        if (!options.streamController || options.streamFails) throw new Error(`Unexpected RPC: ${method}`)
+        if (options.hangStream) return new Promise(() => {})
+        const data = JSON.parse(input.prompt.split("\nDados da conversa:\n")[1])
+        const command = options.command || (data.initiative
+          ? { action: "speak", say: "Olá, vamos conversar?" }
+          : { action: "delegate", task: data.user, say: "" })
+        const text = typeof options.streamText === "string" ? options.streamText : JSON.stringify(command)
+        const pieces = typeof options.streamChunks === "function"
+          ? options.streamChunks(text)
+          : Array.isArray(options.streamChunks) ? options.streamChunks : [text]
+        for (const delta of pieces) {
+          handlers["rpc.opencode-to-speech.rpc.controllerDelta"]?.({
+            type: "rpc.opencode-to-speech.rpc.controllerDelta",
+            serverId: "local",
+            data: { requestID: input.requestID, delta },
+          })
+        }
+        return { text }
+      }
       throw new Error(`Unexpected RPC: ${method}`)
     },
     S: {
@@ -55,7 +76,7 @@ function fixture(options = {}) {
         Routed: () => ({ id: "ses_voice", serverId: "local", directory: "/project" }),
         SetOwner(sessionId, spec) { owner = { sessionId, spec } },
       },
-      Tabs: { List: () => [] },
+      Tabs: { List: () => [], Open: (spec) => openedTabs.push(spec), Close() {} },
       Composer: {
         Model: () => ({ providerId: "provider", modelId: "model", variant: "fast" }),
         Agent: () => "build",
@@ -182,7 +203,7 @@ function fixture(options = {}) {
   const backend = backendModule.run({ task, require }).createConversationBackend(rt, controller, options.backendOptions || {})
   controller.setBackend(backend)
   return {
-    rt, controller, backend, calls, requests, writes, errors, handlers, rpcCalls, timeline, inbox,
+    rt, controller, backend, calls, requests, writes, errors, handlers, rpcCalls, timeline, inbox, openedTabs,
     get spawned() { return spawned },
     get connected() { return typeof notify === "function" },
     get owner() { return owner },
@@ -688,6 +709,40 @@ test("casual speech stays in voice and never sends a prompt or changes the chat 
   assert.deepEqual(plain(f.sessionModel), { id: "original-model", providerID: "provider", variant: "high" })
 })
 
+test("voice controller streams say deltas to synthesis before the JSON finishes", async () => {
+  const say = "Olá, tudo bem? Estou aqui para ajudar."
+  const f = await startedFixture({
+    streamController: true,
+    streamChunks: (text) => text.match(/.{1,9}/gs) || [text],
+    command: { action: "speak", say },
+  })
+  const nonStreamingBefore = f.requests.filter((request) => request.url.endsWith("/generate/text")).length
+  f.emitWorker({ event: "user", text: "Oi" })
+  await waitFor(() => f.writes.some((write) => write.cmd === "assistant-end"), "fala não terminou")
+  const deltas = f.writes.filter((write) => write.cmd === "assistant-delta").map((write) => write.delta)
+  assert.ok(deltas.length > 1, "esperava vários deltas de fala")
+  assert.equal(deltas.join(""), say)
+  assert.ok(f.rpcCalls.some((call) => call.method === "streamController"))
+  assert.equal(f.requests.filter((request) => request.url.endsWith("/generate/text")).length, nonStreamingBefore)
+  assert.equal(f.errors.length, 0)
+  await f.controller.stop()
+})
+
+test("streaming controller failure falls back to stateless generation", async () => {
+  const f = await startedFixture({
+    streamFails: true,
+    command: { action: "speak", say: "Fallback certo." },
+  })
+  const nonStreamingBefore = f.requests.filter((request) => request.url.endsWith("/generate/text")).length
+  f.emitWorker({ event: "user", text: "Olá" })
+  await waitFor(() => f.writes.some((write) => write.cmd === "assistant-end"), "fallback não falou")
+  assert.ok(f.writes.some((write) => write.cmd === "assistant-delta" && write.delta === "Fallback certo."))
+  assert.ok(f.rpcCalls.some((call) => call.method === "streamController"))
+  assert.ok(f.requests.filter((request) => request.url.endsWith("/generate/text")).length > nonStreamingBefore)
+  assert.equal(f.errors.length, 0)
+  await f.controller.stop()
+})
+
 test("playback events drive the orb and settle at zero without microphone activity", async () => {
   const f = await startedFixture()
   f.emitWorker({ event: "playback-level", level: 0.75 })
@@ -723,14 +778,22 @@ test("volume changed during startup is reapplied after the audio worker becomes 
   await f.controller.stop()
 })
 
-test("conversation without an existing session fails without creating one or starting audio", async () => {
+test("conversation without an existing session creates and opens one before starting audio", async () => {
   const f = fixture()
   f.rt.S.Sessions.Routed = () => null
-  await f.controller.start()
-  assert.equal(f.controller.state.phase, "error")
-  assert.match(f.controller.state.error, /sessão existente/)
-  assert.equal(f.created, 0)
-  assert.equal(f.spawned, null)
+  const started = f.controller.start()
+  await waitFor(() => f.spawned && f.connected, "worker não iniciou")
+  assert.equal(f.created, 1)
+  f.emitWorker({ event: "ready", rate: 16000, aec: true, barge_in: true })
+  await started
+  assert.equal(f.controller.state.phase, "listening")
+  const createRequest = f.requests.find((request) => request.method === "POST" && request.url === "local:/api/session")
+  assert.ok(createRequest, "requisição de criação de sessão ausente")
+  assert.deepEqual(plain(createRequest.body.location), { directory: "/project" })
+  assert.deepEqual(plain(f.openedTabs), [{ sessionId: "ses_voice", server: "local" }])
+  assert.equal(f.requests.some((request) => request.url.includes("ses_voice/context")), true)
+  assert.equal(f.requests.some((request) => request.method === "POST" && request.url.endsWith("/model")), false)
+  await f.controller.stop()
 })
 
 test("conversation refuses a configured model that is not in the catalog", async () => {

@@ -221,6 +221,11 @@ test("conversation button toggles the conversation controller and reflects busy 
   let button = byKey(render().nodes, "voice-conversation")
   assert.ok(button, "conversation button rendered")
   assert.equal(button.label, "Iniciar conversa por voz")
+  assert.equal(button.icon, "icon-wave-audio")
+  assert.equal(button.color, "#ffffff")
+  assert.equal(button.tooltip.children[0].text, "Iniciar conversa por voz")
+  assert.equal(typeof button.onTooltipHover, "function")
+  assert.equal(byKey(render().nodes, "voice-conversation-circle").fill, "#2e65c9")
   button.onPress()
   assert.deepEqual(calls, ["start"])
 
@@ -267,24 +272,31 @@ test("active voice shows centered orb, mute and blue stop without a mode label",
   assert.equal(orb.h, 90)
   assert.equal(orb.radius, 45)
   assert.equal(f.renderOrb().justify, "center")
-  // Clouds no longer bob vertically with audio: the anchors stay fixed and the
-  // organic drift translates/rotates them on both axes instead.
-  const anchor = byKey(f.renderOrb(), "voice-orb-cloud-left").pin.bottom
-  level = 0.8
-  assert.equal(byKey(f.renderOrb(), "voice-orb-cloud-left").pin.bottom, anchor, "cloud anchors stay fixed")
-  for (const key of ["voice-orb-cloud-left", "voice-orb-cloud-right"]) {
+  // Clouds move through their pinned layout positions and rotation, while the
+  // shape stays constant and reduced motion returns them to the base pose.
+  const shape = ["voice-orb-cloud-left", "voice-orb-cloud-right"].map((key) => {
     const cloud = byKey(f.renderOrb(), key)
-    assert.ok(cloud.offset && Number.isFinite(cloud.offset.x) && Number.isFinite(cloud.offset.y), `${key} drifts on both axes`)
+    return [cloud.w, cloud.h]
+  })
+  level = 0.8
+  for (const [index, key] of ["voice-orb-cloud-left", "voice-orb-cloud-right"].entries()) {
+    const cloud = byKey(f.renderOrb(), key)
+    assert.deepEqual([cloud.w, cloud.h], shape[index], `${key} keeps its size regardless of audio level`)
+    assert.ok(Number.isFinite(cloud.pin.left ?? cloud.pin.right) && Number.isFinite(cloud.pin.bottom), `${key} is positioned on the orb`)
     assert.ok(Number.isFinite(cloud.rotate), `${key} sways subtly`)
   }
-  level = 0
-  assert.equal(byKey(f.renderOrb(), "voice-orb-cloud-left").pin.bottom, anchor)
   const calm = fixture({ conversation, reduced: { value: true } })
-  assert.equal(byKey(calm.renderOrb(), "voice-orb-cloud-left").offset, undefined, "reduced motion settles the clouds")
+  const calmPin = byKey(calm.renderOrb(), "voice-orb-cloud-left").pin
+  assert.equal(calmPin.left, -10, "reduced motion settles the clouds")
+  assert.equal(calmPin.bottom, -12, "reduced motion settles the clouds vertically")
   const controls = f.render().nodes
   assert.equal(byKey(controls, "voice-mic"), undefined)
   assert.equal(byKey(controls, "voice-conversation-mode"), undefined)
   assert.equal(byKey(controls, "voice-conversation").icon, "stop")
+  assert.equal(byKey(controls, "voice-conversation").tooltip.children[0].text, "Encerrar conversa por voz")
+  assert.equal(typeof byKey(controls, "voice-conversation").onTooltipHover, "function")
+  assert.equal(byKey(controls, "voice-conversation-mute").tooltip.children[0].text, "Silenciar microfone da conversa")
+  assert.equal(typeof byKey(controls, "voice-conversation-mute").onTooltipHover, "function")
   assert.equal(byKey(controls, "voice-conversation-circle").fill, "#2e65c9")
   byKey(controls, "voice-conversation-mute").onPress()
   assert.equal(byKey(f.render().nodes, "voice-conversation-mute").icon, "icon-mic-muted")
@@ -297,6 +309,60 @@ test("active voice shows centered orb, mute and blue stop without a mode label",
   byKey(controls, "voice-conversation").onPress()
   assert.deepEqual(calls, ["mute", "stop"])
   assert.equal(f.renderOrb(), null)
+})
+
+test("cloud drift follows Libra playback and stays still without audio", () => {
+  const originalNow = Date.now
+  const fixedNow = 5000
+  Date.now = () => fixedNow * 1000
+  try {
+    const makeConversation = (phase, level) => ({
+      state: { phase, muted: false, level, transcript: "" },
+      active: () => true,
+      busy: () => false,
+    })
+    const pinOf = (fixture) => byKey(fixture.renderOrb(), "voice-orb-cloud-left").pin
+    const displacement = (fixture) => {
+      const pin = pinOf(fixture)
+      return Math.hypot(pin.left - (-10), pin.bottom - (-12))
+    }
+    const playing = fixture({ conversation: makeConversation("speaking", 1) })
+    const quiet = fixture({ conversation: makeConversation("listening", 0) })
+    const textOnly = fixture({ conversation: makeConversation("speaking", 0) })
+    assert.ok(displacement(playing) > displacement(quiet) * 10, "Libra playback drives the full cloud wander")
+    assert.ok(displacement(quiet) < 1, "silence leaves the clouds nearly still")
+    assert.ok(displacement(textOnly) < 1, "LLM speaking phase without audio does not animate the clouds")
+    const soft = fixture({ conversation: makeConversation("speaking", 0.1) })
+    assert.deepEqual(pinOf(soft), pinOf(playing), "audio amplitude does not scale the drift")
+  } finally {
+    Date.now = originalNow
+  }
+})
+
+test("drifting clouds stay inside the orb circular clip", () => {
+  const originalNow = Date.now
+  try {
+    const conversation = {
+      state: { phase: "speaking", muted: false, level: 1, transcript: "" },
+      active: () => true,
+      busy: () => false,
+    }
+    const f = fixture({ conversation })
+    for (let t = 0; t < 60; t += 0.25) {
+      Date.now = () => t * 1000
+      const left = byKey(f.renderOrb(), "voice-orb-cloud-left")
+      const right = byKey(f.renderOrb(), "voice-orb-cloud-right")
+      const centers = [
+        [left.pin.left + left.w / 2, 90 - left.pin.bottom - left.h / 2],
+        [90 - right.pin.right - right.w / 2, 90 - right.pin.bottom - right.h / 2],
+      ]
+      for (const [x, y] of centers) {
+        assert.ok(Math.hypot(x - 45, y - 45) < 45, `cloud center (${x.toFixed(1)}, ${y.toFixed(1)}) stays visible at t=${t}`)
+      }
+    }
+  } finally {
+    Date.now = originalNow
+  }
 })
 
 test("drift clock ticks while the conversation is active and winds down when it ends", async () => {

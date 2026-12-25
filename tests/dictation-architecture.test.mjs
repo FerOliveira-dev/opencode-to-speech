@@ -17,7 +17,7 @@ test("live conversation uses only resident Nemotron for transcription", () => {
   const worker = readFileSync("tools/conversation/worker.py", "utf8")
   assert.doesNotMatch(worker, /WhisperFallback|whisper_fallback|self\.whisper|no_whisper/)
   assert.match(worker, /from nemotron_client import NemotronClient/)
-  assert.match(worker, /from continuous_stt import ContinuousRecognizer/)
+  assert.match(worker, /from continuous_stt import TurnRecognizer/)
   assert.doesNotMatch(worker, /self\.nemotron\.(?:finalize|cancel|start_stream)\(/)
 })
 

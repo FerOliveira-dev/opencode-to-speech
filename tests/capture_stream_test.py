@@ -269,9 +269,10 @@ class ContinuousCaptureTest(unittest.TestCase):
                     send(file, {"cmd": "audio", "pcm": pcm.hex()})
                     self.assertEqual(receive(file), {"event": "partial", "text": "Parcial 1."})
                     send(file, {"cmd": "finalize"})
-                    self.assertEqual(receive(file), {"event": "final", "text": "Texto final, oficial."})
+                    self.assertEqual(receive(file), {"event": "final", "text": "Parcial 1."})
                     self.assertTrue(recognizer.stream.finished)
-                    self.assertEqual(recognizer.offline_calls, [(pcm, 48000, "pt-BR")])
+                    self.assertEqual(recognizer.offline_calls, [],
+                                     "conversation finalize must reuse the streaming turn")
                     send(file, {"cmd": "close"})
                     self.assertEqual(receive(file), {"event": "closed"})
             finally:

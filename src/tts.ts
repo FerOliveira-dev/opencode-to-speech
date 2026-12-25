@@ -98,6 +98,30 @@ const HEX_HASH = "[0-9a-f]{7,64}"
 const INLINE_COMMIT_HASH = new RegExp(`^${HEX_HASH}$`, "i")
 const PROSE_COMMIT_HASH = new RegExp(`(?<![0-9a-z_-])${HEX_HASH}(?![0-9a-z_-])`, "gi")
 
+// Inline events understood by Libra. They must survive Markdown removal and
+// the PT-BR normalizer untouched; otherwise they are read aloud as words.
+const LIBRA_INLINE_TAGS = new Set([
+  "laugh", "chuckle", "giggle", "snicker", "sigh", "gasp", "breath", "heavy breath",
+  "exhales", "phew", "short pause", "long pause", "cough", "throat-clearing", "sneeze",
+  "yawn", "sob", "cry", "whimper", "groan", "tsk", "shout",
+])
+const LIBRA_INLINE_TAG = /<[^<>]{1,40}>/g
+const LIBRA_TAG_PLACEHOLDER = /\ue000([\ue100-\uf8ff])/g
+
+function maskLibraTags(text: string): { text: string; restore(value: string): string } {
+  const tags: string[] = []
+  const masked = text.replace(LIBRA_INLINE_TAG, (tag) => {
+    const normalized = tag.slice(1, -1).replace(/\s+/g, " ").toLowerCase()
+    if (!LIBRA_INLINE_TAGS.has(normalized)) return tag
+    tags.push(`<${normalized}>`)
+    return `\ue000${String.fromCharCode(0xe100 + tags.length - 1)}`
+  })
+  return {
+    text: masked,
+    restore: (value) => value.replace(LIBRA_TAG_PLACEHOLDER, (_, code: string) => tags[code.charCodeAt(0) - 0xe100] ?? ""),
+  }
+}
+
 function dropCommitHashes(text: string, context: "prose" | "inline" = "prose"): string {
   if (context === "inline") return INLINE_COMMIT_HASH.test(text) ? "" : text
   const cleaned = text.replace(PROSE_COMMIT_HASH, (token) => (
@@ -161,16 +185,17 @@ function addLineBreakPauses(text: string): string {
  * before number normalization, then the word-level rules run after it.
  */
 export function cleanForSpeech(text: string, language = "pt-BR"): string {
+  const masked = maskLibraTags(text)
   const portuguese = isPortuguese(language)
-  const prose = addLineBreakPauses(markdownProse(text, language, portuguese))
-  if (!portuguese) return normalizeForSpeech(splitCamelWords(prose), language).trim()
+  const prose = addLineBreakPauses(markdownProse(masked.text, language, portuguese))
+  if (!portuguese) return masked.restore(normalizeForSpeech(splitCamelWords(prose), language).trim())
   // Paths are classified before camelCase splitting: otherwise a camelCase
   // segment would break the token in two and lose its path context.
   // Units must expand before camelCase splitting and acronym spelling:
   // kB is kilobytes (not k + B), and GB is gigabytes (not G + B).
   // Spaced arithmetic must win over numeric ranges (`5 - 2`) and separators.
   const contextual = expandContextualNumbers(prose, language)
-  return withAbbreviationsProtected(contextual, language, (abbreviated) => {
+  const cleaned = withAbbreviationsProtected(contextual, language, (abbreviated) => {
     const arithmetic = expandOperatorSeparators(abbreviated)
     const classified = classifySpeechSource(arithmetic, (token) => normalizeForSpeech(expandUnits(token), language), language)
     const prepared = splitCamelWords(applyInlinePhrases(applySpellingRules(expandUnits(expandSymbols(classified)), language), language))
@@ -182,6 +207,7 @@ export function cleanForSpeech(text: string, language = "pt-BR"): string {
     const agreed = agreePortugueseCounts(normalized, speechEngine(language)!.pack.units)
     return applySpeechRules(agreed)
   })
+  return masked.restore(cleaned)
 }
 
 function splitLongSentence(sentence: string, maxChars: number): string[] {
@@ -209,8 +235,8 @@ function splitLongSentence(sentence: string, maxChars: number): string[] {
  * The concatenation of the chunks preserves every spoken word.
  */
 export function splitForSpeech(text: string, maxChars = 320, language = "pt-BR"): string[] {
-  const cleaned = cleanForSpeech(text, language)
-  const paragraphs = cleaned
+  const masked = maskLibraTags(cleanForSpeech(text, language))
+  const paragraphs = masked.text
     .split(/\n+/)
     .map((paragraph) => paragraph.replace(/\s+/g, " ").trim())
     .filter(Boolean)
@@ -237,7 +263,7 @@ export function splitForSpeech(text: string, maxChars = 320, language = "pt-BR")
     if (current) chunks.push(current)
   }
 
-  return chunks
+  return chunks.map(masked.restore)
 }
 
 export async function synthesize(text: string, tts: TtsSettings, signal?: AbortSignal): Promise<Buffer> {

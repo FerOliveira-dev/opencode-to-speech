@@ -176,6 +176,8 @@ export interface TtsSettings {
   /** CUDA device index for the local Libra worker; null uses the default GPU. */
   libraGpu: number | null
   conversationModel: string
+  /** Short mirrored chime when live conversation starts and stops. */
+  liveSounds: boolean
 }
 
 export interface VoiceSettings {
@@ -220,6 +222,7 @@ export const DEFAULT_SETTINGS: VoiceSettings = {
     libraSampleText: "Olá! A leitura em voz alta está funcionando.",
     libraGpu: null,
     conversationModel: "",
+    liveSounds: true,
   },
 }
 
@@ -289,6 +292,7 @@ export function normalizeSettings(value: unknown): VoiceSettings {
       libraSampleText: typeof tts.libraSampleText === "string" ? tts.libraSampleText.slice(0, 2000) : DEFAULT_SETTINGS.tts.libraSampleText,
       libraGpu: gpu(tts.libraGpu),
       conversationModel: typeof tts.conversationModel === "string" ? tts.conversationModel.trim() : "",
+      liveSounds: typeof tts.liveSounds === "boolean" ? tts.liveSounds : DEFAULT_SETTINGS.tts.liveSounds,
     },
   }
 }

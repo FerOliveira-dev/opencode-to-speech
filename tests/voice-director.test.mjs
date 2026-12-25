@@ -253,6 +253,161 @@ test("repeated invalid output closes the voice turn safely without executing act
   assert.deepEqual(f.calls.at(-1), ["speak", "Não consegui preparar essa resposta. Pode tentar de novo?", true])
 })
 
+test("streaming speech emits safe say deltas before the JSON finishes", async () => {
+  const calls = []
+  const pieces = ['{"action":"speak","say":"Ol', 'á, tudo bem? ', 'Estou aqui ', 'para ajudar."}']
+  const director = createVoiceDirector({
+    generate: async (_prompt, options) => {
+      for (const piece of pieces) {
+        options?.onDelta?.(piece)
+        await Promise.resolve()
+      }
+      return pieces.join("")
+    },
+    readSession: async () => [],
+    speakDelta: (text) => calls.push(["delta", text]),
+    cancelSpeech: () => calls.push(["cancel"]),
+    speak: (text, final) => calls.push(["speak", text, final]),
+    delegate: async () => {},
+    interrupt: async () => {},
+  })
+  await director.respond("Oi")
+  const deltas = calls.filter(([kind]) => kind === "delta")
+  assert.ok(deltas.length > 1, "safe say text should stream in multiple chunks")
+  assert.equal(deltas.map(([, text]) => text).join(""), "Olá, tudo bem? Estou aqui para ajudar.")
+  assert.deepEqual(calls.at(-1), ["speak", "", true])
+  assert.equal(calls.some(([kind]) => kind === "cancel"), false)
+})
+
+test("streaming waits for the confirmed action and never speaks delegate say early", async () => {
+  let onDelta
+  let resolve
+  const calls = []
+  const director = createVoiceDirector({
+    generate: (_prompt, options) => {
+      onDelta = options?.onDelta
+      return new Promise((done) => { resolve = done })
+    },
+    readSession: async () => [],
+    speakDelta: (text) => calls.push(["delta", text]),
+    cancelSpeech: () => calls.push(["cancel"]),
+    speak: (text, final) => calls.push(["speak", text, final]),
+    delegate: async (task) => calls.push(["delegate", task]),
+    interrupt: async () => {},
+  })
+  const pending = director.respond("Pesquise algo")
+  await Promise.resolve()
+  onDelta('{"action":"dele')
+  onDelta('gate","task":"Pesquise algo","say":"Vou pes')
+  assert.equal(calls.some(([kind]) => kind === "delta"), false)
+  const full = '{"action":"delegate","task":"Pesquise algo","say":"Vou pesquisar isso."}'
+  onDelta(full)
+  resolve(full)
+  await pending
+  assert.equal(calls.some(([kind]) => kind === "delta"), false)
+  assert.deepEqual(calls.slice(-2), [
+    ["delegate", "Pesquise algo"],
+    ["speak", "Vou pesquisar isso.", true],
+  ])
+})
+
+test("streaming future-action speech cancels partial safe audio and repairs", async () => {
+  const calls = []
+  let attempts = 0
+  const director = createVoiceDirector({
+    generate: async (_prompt, options) => {
+      attempts++
+      const pieces = attempts === 1
+        ? ['{"action":"speak","say":"Entendi. ', 'Vou verificar isso."}']
+        : ['{"action":"speak","say":"', 'Tudo certo por aqui."}']
+      for (const piece of pieces) options?.onDelta?.(piece)
+      return pieces.join("")
+    },
+    readSession: async () => [],
+    speakDelta: (text) => calls.push(["delta", text]),
+    cancelSpeech: () => calls.push(["cancel"]),
+    speak: (text, final) => calls.push(["speak", text, final]),
+    delegate: async () => {},
+    interrupt: async () => {},
+  })
+  await director.respond("O que foi feito?")
+  assert.equal(attempts, 2)
+  assert.ok(calls.some(([kind, text]) => kind === "delta" && text === "Entendi."))
+  assert.ok(calls.some(([kind]) => kind === "cancel"))
+  assert.equal(calls.some(([kind, text]) => kind === "delta" && /Vou verificar/.test(String(text))), false)
+  assert.equal(calls.some(([kind, text]) => kind === "speak" && /Vou verificar/.test(String(text))), false)
+  assert.deepEqual(calls.at(-1), ["speak", "", true])
+})
+
+test("streaming decodes JSON escapes incrementally without speaking garbage", async () => {
+  const calls = []
+  const pieces = ['{"action":"speak","say":"Linha 1.\\', 'nLinha 2 \\"citada\\".','"}']
+  const director = createVoiceDirector({
+    generate: async (_prompt, options) => {
+      for (const piece of pieces) {
+        options?.onDelta?.(piece)
+        await Promise.resolve()
+      }
+      return pieces.join("")
+    },
+    readSession: async () => [],
+    speakDelta: (text) => calls.push(["delta", text]),
+    cancelSpeech: () => calls.push(["cancel"]),
+    speak: (text, final) => calls.push(["speak", text, final]),
+    delegate: async () => {},
+    interrupt: async () => {},
+  })
+  await director.respond("Fale")
+  const spoken = calls.filter(([kind]) => kind === "delta").map(([, text]) => text).join("")
+  assert.equal(spoken, 'Linha 1.\nLinha 2 "citada".')
+  assert.deepEqual(calls.at(-1), ["speak", "", true])
+})
+
+test("streaming keeps the session snapshot in a stable system message and only the tail in user content", async () => {
+  let captured
+  const director = createVoiceDirector({
+    history: [{ role: "user", text: "Oi" }, { role: "voice", text: "Olá!" }],
+    readSession: async () => ({ messages: [{ id: "m1", role: "assistant", text: "Resultado da sessão" }], omittedMessages: 0 }),
+    async generate(prompt, options) {
+      captured = { prompt, ...options }
+      options?.onDelta?.('{"action":"speak","say":"Certo."}')
+      return '{"action":"speak","say":"Certo."}'
+    },
+    speakDelta() {}, speak() {}, async delegate() {}, async interrupt() {},
+  })
+  await director.respond("Pergunta nova")
+  assert.match(captured.system, /Resultado da sessão/)
+  assert.match(captured.system, /Você é o controlador de voz/)
+  assert.doesNotMatch(captured.system, /Pergunta nova/)
+  assert.doesNotMatch(captured.user, /Resultado da sessão/)
+  assert.match(captured.user, /Pergunta nova/)
+  const streamed = JSON.parse(captured.user.split("Dados da conversa:\n")[1])
+  assert.equal(streamed.sessionContext, undefined)
+  assert.equal(streamed.user, "Pergunta nova")
+  assert.ok(captured.prompt.includes("Resultado da sessão"), "fallback keeps the full combined prompt")
+})
+
+test("audio tags in previous replies are stripped from the prompt and stored history", async () => {
+  let captured
+  const stored = []
+  const director = createVoiceDirector({
+    history: [{ role: "voice", text: "Olá! <chuckle> Tudo bem?" }],
+    remember: (role, text) => stored.push([role, text]),
+    readSession: async () => ({ messages: [{ id: "m1", role: "assistant", text: "Nota <laugh> da sessão" }] }),
+    async generate(prompt, options) {
+      captured = { prompt, ...options }
+      options?.onDelta?.('{"action":"speak","say":"Certo!"}')
+      return '{"action":"speak","say":"Certo!"}'
+    },
+    speakDelta() {}, speak() {}, async delegate() {}, async interrupt() {},
+  })
+  await director.respond("Pergunta nova")
+  assert.doesNotMatch(captured.system, /Nota <laugh>/)
+  assert.doesNotMatch(captured.user, /<chuckle>/)
+  assert.match(captured.system, /Nota da sessão/)
+  assert.doesNotMatch(stored.map(([, text]) => text).join(" "), /<chuckle>/)
+})
+
 test("cancelling a format repair prevents its eventual action", async () => {
   let done
   let repairStarted

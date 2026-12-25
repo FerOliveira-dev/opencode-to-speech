@@ -83,6 +83,7 @@ export interface VoiceBufferEntry {
   role: VoiceConversationRole
   text: string
   at?: number
+  anchor?: string
 }
 
 export function parseVoiceBufferMetadata(metadata: unknown): VoiceBufferEntry[] {
@@ -100,9 +101,10 @@ export function parseVoiceBufferMetadata(metadata: unknown): VoiceBufferEntry[] 
     const text = typeof entry.text === "string" ? entry.text : ""
     const id = typeof entry.id === "string" ? entry.id : ""
     const at = typeof entry.at === "number" && Number.isFinite(entry.at) && entry.at > 0 ? entry.at : undefined
+    const anchor = typeof entry.anchor === "string" && entry.anchor ? entry.anchor : undefined
     if (!role || !text.trim() || !id || seen.has(id)) continue
     seen.add(id)
-    entries.push({ id, role, text, ...(at ? { at } : {}) })
+    entries.push({ id, role, text, ...(at ? { at } : {}), ...(anchor ? { anchor } : {}) })
   }
   return entries
 }
@@ -120,6 +122,7 @@ export function metadataWithVoiceBuffer(metadata: unknown, entries: VoiceBufferE
     entries: entries.map((entry) => ({
       id: entry.id, role: entry.role, text: entry.text,
       ...(entry.at ? { at: entry.at } : {}),
+      ...(entry.anchor ? { anchor: entry.anchor } : {}),
     })),
   }
   return base

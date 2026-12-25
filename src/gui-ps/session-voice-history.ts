@@ -11,7 +11,13 @@ export interface VoiceEntry {
   role: string
   text: string
   id?: string
+  at?: number
+  anchor?: string
 }
+
+// Spoken turns recorded before the session has any assistant reply belong to
+// the first assistant turn that appears later.
+export const FIRST_VOICE_ANCHOR = "__first_assistant__"
 
 const KEY = "opencodeToSpeechVoice"
 const valid = (value: any): value is VoiceEntry =>
@@ -125,7 +131,12 @@ export function createSessionVoiceHistory(
       const role = voiceConversationRole(entry?.role)
       const text = typeof entry?.text === "string" ? entry.text : ""
       if (!role || !text.trim()) continue
-      migrated.push({ id: legacyEntryID(sessionID, index), role, text })
+      const rawAt = (entry as any).at
+      const at = typeof rawAt === "number" ? rawAt : typeof rawAt === "string" ? Date.parse(rawAt) : NaN
+      migrated.push({
+        id: legacyEntryID(sessionID, index), role, text,
+        ...(Number.isFinite(at) && at > 0 ? { at } : {}),
+      })
     }
     if (migrated.length) await writeMetadata(metadata, migrated, true)
     return migrated
@@ -151,16 +162,19 @@ export function createSessionVoiceHistory(
       entries = await migrateLegacy(metadata, legacyEntries)
       return entries
     },
-    append(role: string, text: string) {
+    append(role: string, text: string, anchor?: string) {
       const value = voiceConversationRole(role)
       if (!value || !text?.trim()) return Promise.resolve()
       const id = nextID()
       const at = Date.now()
+      const messageAnchor = typeof anchor === "string" && anchor ? anchor : undefined
       const operation = pending.catch(() => {}).then(async () => {
         const info = await readSession()
         const metadata = info?.metadata
         const entries = parseVoiceBufferMetadata(metadata)
-        if (!entries.some((entry) => entry.id === id)) entries.push({ id, role: value, text, at })
+        if (!entries.some((entry) => entry.id === id)) {
+          entries.push({ id, role: value, text, at, ...(messageAnchor ? { anchor: messageAnchor } : {}) })
+        }
         await writeMetadata(metadata, entries)
       })
       pending = operation
@@ -171,7 +185,7 @@ export function createSessionVoiceHistory(
 
 // Keep the full archive, but bound each prompt. Prefer recent dialogue and
 // retrieve older matching exchanges with their neighbours, never a 12-item FIFO.
-export function selectVoiceHistory(history: VoiceEntry[], query = "", budget = 32000) {
+export function selectVoiceHistory(history: VoiceEntry[], query = "", budget = 1800) {
   const selected = new Map<number, VoiceEntry>()
   let used = 0
   const add = (index: number, limit = budget) => {

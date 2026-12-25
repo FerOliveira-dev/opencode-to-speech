@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { existsSync, readFileSync, rmSync } from "node:fs"
+import { createServer } from "node:http"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { afterEach, test } from "node:test"
@@ -48,13 +49,148 @@ async function fixture(overrides = {}) {
         return { id: input.id, type: "synthetic", payload: { text: input.text, description: input.description, metadata: input.metadata } }
       },
     },
-    rpc: { register: async (contract, value) => { state.contract = contract; handlers = value } },
+    rpc: {
+      register: async (contract, value) => {
+        state.contract = contract
+        handlers = value
+        state.rpcEvents = []
+        return {
+          events: {
+            emit: async (name, data) => {
+              state.rpcEvents.push({ name, data: structuredClone(data) })
+            },
+          },
+        }
+      },
+    },
+    provider: {
+      get: async ({ providerID }) => ({
+        data: overrides.providerInfo ?? {
+          id: providerID,
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: {},
+        },
+      }),
+      list: async () => ({ data: overrides.providerInfo ? [overrides.providerInfo] : [] }),
+    },
+    model: {
+      list: async () => ({ data: overrides.modelInfo ? [overrides.modelInfo] : [] }),
+    },
     client: {},
   }
   const cleanup = await plugin.setup(ctx)
   cleanups.push(cleanup)
   return { state, handlers, hooks, ctx, cleanup, sessionStore, sessionCalls }
 }
+
+test("controller generation streams provider deltas over the RPC event", async () => {
+  const bodies = []
+  const requestHeaders = []
+  const providerServer = createServer((request, response) => {
+    const chunks = []
+    request.on("data", (chunk) => chunks.push(chunk))
+    request.on("end", () => {
+      bodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")))
+      requestHeaders.push(request.headers)
+      response.writeHead(200, { "Content-Type": "text/event-stream" })
+      response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Ol" } }] })}\n\n`)
+      response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "á!" } }] })}\n\n`)
+      response.end("data: [DONE]\n\n")
+    })
+  })
+  await new Promise((resolve, reject) => {
+    providerServer.once("error", reject)
+    providerServer.listen(0, "127.0.0.1", resolve)
+  })
+  cleanups.push(() => new Promise((resolve) => providerServer.close(() => resolve())))
+  const address = providerServer.address()
+  const baseURL = `http://127.0.0.1:${address.port}/v1`
+  const packageName = "@opencode/ai/providers/openai-compatible"
+  const { handlers, state } = await fixture({
+    providerInfo: { id: "provider", package: packageName, settings: { baseURL, apiKey: "local-key" } },
+    modelInfo: {
+      id: "model", modelID: "model", providerID: "provider", package: packageName,
+      settings: { baseURL },
+      variants: [{ id: "none", settings: { reasoningEffort: "none" } }],
+    },
+  })
+  const result = await handlers.streamController({
+    requestID: "req-1",
+    prompt: "Olá, controlador.",
+    model: { id: "model", providerID: "provider", variant: "none" },
+  }, call())
+  assert.deepEqual(result, { text: "Olá!" })
+  assert.deepEqual(
+    state.rpcEvents.filter((event) => event.name === "controllerDelta").map((event) => event.data),
+    [
+      { requestID: "req-1", delta: "Ol" },
+      { requestID: "req-1", delta: "á!" },
+    ],
+  )
+  assert.equal(bodies.length, 1)
+  assert.equal(bodies[0].stream, true)
+  assert.equal(bodies[0].model, "model")
+  assert.deepEqual(bodies[0].messages, [{ role: "user", content: "Olá, controlador." }])
+  assert.equal(bodies[0].reasoning_effort, "none")
+  assert.equal(requestHeaders[0].authorization, "Bearer local-key")
+})
+
+test("controller generation keeps the stable system block as a separate message", async () => {
+  const bodies = []
+  const providerServer = createServer((request, response) => {
+    const chunks = []
+    request.on("data", (chunk) => chunks.push(chunk))
+    request.on("end", () => {
+      bodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")))
+      response.writeHead(200, { "Content-Type": "text/event-stream" })
+      response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Ok" } }] })}\n\n`)
+      response.end("data: [DONE]\n\n")
+    })
+  })
+  await new Promise((resolve, reject) => {
+    providerServer.once("error", reject)
+    providerServer.listen(0, "127.0.0.1", resolve)
+  })
+  cleanups.push(() => new Promise((resolve) => providerServer.close(() => resolve())))
+  const baseURL = `http://127.0.0.1:${providerServer.address().port}/v1`
+  const packageName = "@opencode/ai/providers/openai-compatible"
+  const { handlers, state } = await fixture({
+    providerInfo: { id: "provider", package: packageName, settings: { baseURL } },
+    modelInfo: { id: "model", modelID: "model", providerID: "provider", package: packageName, settings: { baseURL } },
+  })
+  const result = await handlers.streamController({
+    requestID: "req-cache",
+    prompt: "Prompt completo de fallback",
+    system: "Instruções estáveis e contexto da sessão",
+    user: "Histórico e fala atual",
+    model: { id: "model", providerID: "provider" },
+  }, call())
+  assert.deepEqual(result, { text: "Ok" })
+  assert.deepEqual(bodies[0].messages, [
+    { role: "system", content: "Instruções estáveis e contexto da sessão" },
+    { role: "user", content: "Histórico e fala atual" },
+  ])
+  const schema = state.contract.methods.streamController.input.properties
+  assert.equal(schema.system.type, "string")
+  assert.equal(schema.user.type, "string")
+})
+
+test("controller streaming rejects providers without chat-completions streaming", async () => {
+  const { handlers, state } = await fixture({
+    providerInfo: {
+      id: "provider",
+      package: "@opencode/ai/providers/openai/responses",
+      settings: { baseURL: "http://127.0.0.1:1" },
+    },
+  })
+  const result = await handlers.streamController({
+    requestID: "req-2",
+    prompt: "Olá",
+    model: { id: "model", providerID: "provider" },
+  }, call())
+  assert.equal(result.error?.code, "unsupported")
+  assert.equal(state.rpcEvents.length, 0)
+})
 
 test("conversation endpoints reject missing credentials and non-POST requests", async () => {
   const { handlers } = await fixture()

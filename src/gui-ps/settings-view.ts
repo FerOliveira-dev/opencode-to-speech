@@ -4,7 +4,7 @@
 import { LIBRA_VOICES, LIBRA_LANGUAGES, LIBRA_STYLE_OPTIONS, NEMOTRON_LANGUAGE_OPTIONS, type VoiceSettings } from "../settings"
 import { ui, errorMessage, base64ToBytes, type Runtime } from "./core"
 import { createModelInstallControls } from "./model-install"
-import { loadConversationModels } from "./conversation-model"
+import { filterConversationModels, loadConversationModels } from "./conversation-model"
 
 const providerOptions = [
   { value: "whisper", label: "Whisper local (ditado gravado)" },
@@ -58,6 +58,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
     models: [] as { id: string; name: string; price?: string }[],
     voices: [] as { shortName: string; name: string; gender: string; locale: string }[],
     conversationModels: [],
+    conversationModelFilter: "",
     conversationModelError: "",
     loading: false,
     playingSample: false,
@@ -130,6 +131,16 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
     if (/^\d+$/.test(value) && Number(value) <= 2147483647) patchTts({ libraSeed: Number(value) })
   })
   addField("libraSampleText", "", (value) => patchTts({ libraSampleText: value.slice(0, 2000) }))
+  addField("conversationModelFilter", "", (value) => {
+    if (state.conversationModelFilter === value) return
+    state.conversationModelFilter = value
+    rt.refresh()
+  })
+
+  const CONVERSATION_MODEL_POPOVER = "conversation-model-picker"
+  const CONVERSATION_MODEL_TRIGGER = "conversation-model-trigger"
+  let pickerEnabled = false
+  let conversationModelPopover: any = null
 
   function fieldNode(key: string, value: string, props: any = {}) {
     const field = fields.get(key)!
@@ -150,6 +161,206 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
       list = [{ value: current, label: current }, ...list]
     }
     return list
+  }
+
+  function conversationModelOptions(query: string) {
+    const filtered = filterConversationModels(state.conversationModels, query)
+    const options = [
+      { value: "", label: "Modelo atual" },
+      ...filtered.map(({ value, label }: any) => ({ value, label })),
+    ]
+    const current = t().conversationModel || ""
+    if (current && !options.some((option) => option.value === current)) {
+      const currentModel = state.conversationModels.find((model: any) => model.value === current)
+      options.unshift({ value: current, label: currentModel?.label || current })
+    }
+    return { filtered, options }
+  }
+
+  function resetConversationModelFilter() {
+    const field = fields.get("conversationModelFilter")
+    if (field) field.sync("", true)
+    if (state.conversationModelFilter !== "") state.conversationModelFilter = ""
+  }
+
+  function chooseConversationModel(value: string) {
+    void patchTts({ conversationModel: value })
+    resetConversationModelFilter()
+    try {
+      S.Popover?.Close?.()
+    } catch {
+      // popover already closed
+    }
+    rt.refresh()
+  }
+
+  function openConversationModelPicker() {
+    if (state.loading || !pickerEnabled) return
+    try {
+      if (typeof S.Popover?.IsOpen === "function" && S.Popover.IsOpen(CONVERSATION_MODEL_POPOVER)) {
+        S.Popover.Close?.()
+        return
+      }
+      resetConversationModelFilter()
+      rt.refresh()
+      S.Popover.Toggle({
+        id: CONVERSATION_MODEL_POPOVER,
+        anchorKey: CONVERSATION_MODEL_TRIGGER,
+        side: "bottom",
+        align: "start",
+        gap: 6,
+      })
+      const field = fields.get("conversationModelFilter")
+      try {
+        field?.editor?.Focus?.()
+      } catch {
+        // focus is optional
+      }
+    } catch {
+      // the native selector remains available if the popover service is absent
+    }
+  }
+
+  function conversationModelTrigger(value: string) {
+    const options = conversationModelOptions("").options
+    const selected = options.find((option) => option.value === value)
+    const label = selected?.label || (value ? value : "Modelo atual")
+    let open = false
+    try {
+      open = typeof S.Popover?.IsOpen === "function" && !!S.Popover.IsOpen(CONVERSATION_MODEL_POPOVER)
+    } catch {
+      open = false
+    }
+    return ui.row({
+      key: CONVERSATION_MODEL_TRIGGER,
+      role: "button",
+      label: "Modelo da conversa",
+      w: "full",
+      h: 36,
+      pl: 12,
+      pr: 10,
+      gap: 8,
+      radius: 6,
+      align: "center",
+      fill: open ? "surface-press" : "surface-2",
+      hover: "surface-hover",
+      press: "surface-press",
+      hoverTransition: "instant",
+      menuTrigger: true,
+      opacity: state.loading ? 0.5 : undefined,
+      onPress: () => openConversationModelPicker(),
+    }, [
+      ui.text(label, {
+        key: "conversation-model-trigger-label",
+        size: 13,
+        weight: 530,
+        lineHeight: 16,
+        tracking: -0.04,
+        color: "text-base",
+        noWrap: true,
+        truncate: true,
+        grow: 1,
+        shrink: true,
+        minW: 0,
+      }),
+      ui.icon("select-chevron", { key: "conversation-model-trigger-chevron", size: 16, color: "icon-weak" }),
+    ])
+  }
+
+  function conversationModelRow(option: { value: string; label: string }, selected: boolean) {
+    const children: any[] = [
+      ui.text(option.label, {
+        key: "label",
+        size: 13,
+        weight: 440,
+        lineHeight: 16,
+        tracking: -0.04,
+        color: "text-base",
+        noWrap: true,
+        truncate: true,
+        grow: 1,
+        shrink: true,
+        minW: 0,
+      }),
+    ]
+    if (selected) {
+      children.push(ui.icon("check", { key: "check", size: 14, color: "icon-base" }))
+    }
+    return ui.row({
+      key: `conversation-model-option-${option.value || "current"}`,
+      role: "radio",
+      label: option.label,
+      w: "full",
+      h: 30,
+      pl: 10,
+      pr: 8,
+      gap: 8,
+      radius: 5,
+      align: "center",
+      hover: "surface-hover",
+      press: "surface-press",
+      hoverTransition: "instant",
+      onPress: () => chooseConversationModel(option.value),
+    }, children)
+  }
+
+  if (typeof ctx.AddPopover === "function" && S?.Popover && typeof S.Popover.Toggle === "function") {
+    try {
+      conversationModelPopover = ctx.AddPopover({
+        id: CONVERSATION_MODEL_POPOVER,
+        title: "Modelo da conversa",
+        render(view: any) {
+          return view.Memo("voice-conversation-model-picker", `${rt.sig.Version()}|${editorsKeyForFilter()}|${state.conversationModelFilter}|${state.conversationModels.length}|${state.loading}|${t().conversationModel || ""}`, () => {
+            const query = state.conversationModelFilter
+            const { filtered, options } = conversationModelOptions(query)
+            const current = t().conversationModel || ""
+            const rows = options.map((option) => conversationModelRow(option, option.value === current))
+            if (query.trim() && filtered.length === 0) {
+              rows.push(ui.text("Nenhum modelo encontrado com esse filtro.", {
+                key: "conversation-model-empty",
+                size: 13,
+                lineHeight: 18,
+                color: "text-weak",
+                wrap: true,
+              }))
+            }
+            return ui.col({
+              key: "conversation-model-menu",
+              role: "list",
+              label: "Modelo da conversa",
+              w: 420,
+              pad: 6,
+              gap: 6,
+              radius: 10,
+              fill: "bg-base",
+              shadow: "floating",
+            }, [
+              fieldNode("conversationModelFilter", query, {
+                label: "Filtrar modelos por nome",
+                placeholder: "Filtrar por nome ou provider…",
+              }),
+              ui.col({
+                key: "conversation-model-options",
+                role: "list",
+                label: "Modelos",
+                w: "full",
+                maxH: 300,
+                scrollY: true,
+                gap: 2,
+              }, rows),
+            ])
+          })
+        },
+      })
+      pickerEnabled = true
+    } catch {
+      pickerEnabled = false
+    }
+  }
+
+  function editorsKeyForFilter() {
+    const field = fields.get("conversationModelFilter")
+    return field ? field.editor.Version() : 0
   }
 
   function gpuOptions(current: number | null | undefined) {
@@ -271,6 +482,11 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
   function dispose() {
     modelInstalls.dispose()
     stopMicTest()
+    try {
+      conversationModelPopover?.Withdraw?.()
+    } catch {
+      // already withdrawn
+    }
   }
 
   function render(view: any) {
@@ -722,18 +938,31 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
             ui.settingsList({ key: "list-conversation", title: "Conversa por voz" }, [
               textRow("conversation-model", "Modelo da conversa",
                 state.conversationModelError || "Conversa por voz independente. Usa as ferramentas da sessão sem alterar o modelo do chat.",
-                ui.select({
-                  key: "conversation-model-select",
-                  label: "Modelo da conversa",
-                  value: tts.conversationModel || "",
-                  options: withCurrent([
-                    { value: "", label: "Modelo atual" },
-                    ...state.conversationModels.map(({ value, label }) => ({ value, label })),
-                  ], tts.conversationModel),
-                  disabled: !!state.loading,
-                  onChange: (event: any) => patchTts({ conversationModel: event.value }),
-                  w: "full",
-                })),
+                pickerEnabled
+                  ? conversationModelTrigger(tts.conversationModel || "")
+                  : ui.select({
+                      key: "conversation-model-select",
+                      label: "Modelo da conversa",
+                      value: tts.conversationModel || "",
+                      options: withCurrent([
+                        { value: "", label: "Modelo atual" },
+                        ...state.conversationModels.map(({ value, label }: any) => ({ value, label })),
+                      ], tts.conversationModel),
+                      disabled: !!state.loading,
+                      onChange: (event: any) => patchTts({ conversationModel: event.value }),
+                      w: "full",
+                    })),
+              row(
+                "conversation-sounds",
+                "Efeitos sonoros",
+                "Toca um acorde curto de duas notas ao iniciar e ao encerrar a conversa por voz, no volume do plugin. No volume 0, nada toca.",
+                ui.switch({
+                  key: "switch-conversation-sounds",
+                  checked: tts.liveSounds,
+                  label: "Efeitos sonoros da conversa",
+                  onChange: (event: any) => patchTts({ liveSounds: !!event.checked }),
+                }),
+              ),
             ]),
             ui.settingsList({ key: "list-stt", title: "Speech to Text (dictation)" }, rowsStt),
             ui.settingsList({ key: "list-tts", title: "Text to Speech" }, rowsTts),

@@ -24,6 +24,25 @@ export function conversationModels(models: any[]) {
   })
 }
 
+function foldFilter(value: string) {
+  return String(value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+}
+
+// Filter the voice model choices by name, provider or id. Every word typed
+// must appear somewhere in the option, so "claude sonnet" matches
+// "Claude Sonnet 5.6 · github-copilot" regardless of case or accents.
+export function filterConversationModels<T extends { value: string; label: string }>(options: T[], query: string): T[] {
+  const terms = foldFilter(query).split(/\s+/).filter(Boolean)
+  if (!terms.length) return options
+  return options.filter((option) => {
+    const haystack = foldFilter(`${option.label} ${option.value}`)
+    return terms.every((term) => haystack.includes(term))
+  })
+}
+
 function responseModels(response: any): any[] | null {
   if (!response?.ok) return null
   const payload = response.json ?? response.data ?? response

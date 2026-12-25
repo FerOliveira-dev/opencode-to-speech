@@ -133,7 +133,6 @@ class RecognizerRpcHandler(socketserver.StreamRequestHandler):
         language = "auto"
         rate = 16000
         active = False
-        captured = bytearray()
         recognizer = self.server.recognizer
         try:
             line = self.rfile.readline(4096)
@@ -164,7 +163,6 @@ class RecognizerRpcHandler(socketserver.StreamRequestHandler):
                     with decode_lock:
                         stream = open_stream(recognizer)
                         configure_stream(stream, language)
-                    captured = bytearray()
                     active = True
                     self._send({"event": "ready"})
                 elif command == "audio":
@@ -178,32 +176,25 @@ class RecognizerRpcHandler(socketserver.StreamRequestHandler):
                         while recognizer.is_ready(stream):
                             recognizer.decode_stream(stream)
                         text = clean_transcript(recognizer.get_result_all(stream).text)
-                    captured.extend(pcm)
                     self._send({"event": "partial", "text": text})
                 elif command == "finalize":
                     if not active or stream is None:
                         self._send({"event": "error", "message": "stream não iniciado"})
                         continue
+                    # Conversation follows the POC: flush the streaming
+                    # decoder that already heard this turn. Running a second
+                    # full offline pass here doubled finalization latency.
                     with decode_lock:
                         stream.input_finished()
                         while recognizer.is_ready(stream):
                             recognizer.decode_stream(stream)
                         text = clean_transcript(recognizer.get_result_all(stream).text)
-                        try:
-                            offline = clean_transcript(recognizer.transcribe_offline(
-                                bytes(captured), rate, language))
-                            if offline:
-                                text = offline
-                        except Exception:
-                            pass
                     active = False
                     stream = None
-                    captured = bytearray()
                     self._send({"event": "final", "text": text})
                 elif command == "cancel":
                     active = False
                     stream = None
-                    captured = bytearray()
                     self._send({"event": "cancelled"})
                 elif command == "close":
                     self._send({"event": "closed"})

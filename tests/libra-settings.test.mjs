@@ -52,6 +52,17 @@ test("factory defaults match the maintained voice profile", () => {
   assert.equal(normalizeSettings({ tts: { libraStyle: "", libraPace: "slow" } }).tts.libraPace, "")
 })
 
+test("live conversation sounds default on and accept an explicit disable", () => {
+  assert.equal(normalizeSettings(undefined).tts.liveSounds, true)
+  assert.equal(normalizeSettings({ tts: {} }).tts.liveSounds, true)
+  assert.equal(normalizeSettings({ tts: { liveSounds: false } }).tts.liveSounds, false)
+  assert.equal(normalizeSettings({ tts: { liveSounds: true } }).tts.liveSounds, true)
+  assert.equal(normalizeSettings({ tts: { liveSounds: false } }).tts.liveSounds, false)
+  for (const liveSounds of [0, 1, "false", "true", null, {}]) {
+    assert.equal(normalizeSettings({ tts: { liveSounds } }).tts.liveSounds, true)
+  }
+})
+
 test("voice conversation model selection is persisted and stale settings migrate safely", () => {
   assert.equal(normalizeSettings(undefined).tts.conversationModel, "")
   assert.equal(normalizeSettings({ tts: {} }).tts.conversationModel, "")
