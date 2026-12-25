@@ -53,6 +53,7 @@ const settings = {
         libraGap: { type: "number" },
         libraSampleText: { type: "string" },
         libraGpu: { type: ["integer", "null"] },
+        conversationModel: { type: "string" },
       },
       additionalProperties: false,
     },
@@ -94,6 +95,30 @@ const modelInstallStatus = {
 export const Voice = Rpc.define({
   id: "opencode-to-speech.rpc",
   methods: {
+    voiceHistoryLoad: {
+      input: {
+        type: "object", properties: { server: { type: "string" }, sessionID: { type: "string" } },
+        required: ["server", "sessionID"], additionalProperties: false,
+      },
+      output: {
+        type: "object", properties: { entries: {
+          type: "array", items: {
+            type: "object", properties: { role: { type: "string" }, text: { type: "string" } },
+            required: ["role", "text"], additionalProperties: false,
+          },
+        } }, required: ["entries"], additionalProperties: false,
+      },
+    },
+    voiceHistoryAppend: {
+      input: {
+        type: "object", properties: {
+          server: { type: "string" }, sessionID: { type: "string" },
+          role: { type: "string", enum: ["user", "voice", "agent"] }, text: { type: "string" },
+        },
+        required: ["server", "sessionID", "role", "text"], additionalProperties: false,
+      },
+      output: empty,
+    },
     localModelInstallStatus: { input: empty, output: modelInstallStatus },
     localModelInstall: {
       input: {
@@ -120,6 +145,43 @@ export const Voice = Rpc.define({
         required: ["platform", "program", "script"],
         additionalProperties: false,
       },
+    },
+    conversationRuntime: {
+      input: {
+        type: "object",
+        properties: {
+          nemotron: {
+            type: "object",
+            properties: {
+              host: { type: "string" },
+              port: { type: "number" },
+              token: { type: "string" },
+            },
+            required: ["port", "token"],
+            additionalProperties: false,
+          },
+        },
+        required: ["nemotron"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          program: { type: "string" },
+          args: { type: "array", items: { type: "string" } },
+          env: { type: "object", additionalProperties: { type: "string" } },
+        },
+        required: ["program", "args"],
+        additionalProperties: false,
+      },
+      errors: { provider_error: providerError },
+    },
+    conversationEnded: {
+      input: {
+        type: "object", properties: { token: { type: "string" } },
+        additionalProperties: false,
+      },
+      output: empty,
     },
     assistantTurn: {
       input: {

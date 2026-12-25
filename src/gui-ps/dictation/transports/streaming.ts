@@ -31,6 +31,13 @@ export function createStreaming(rt: Runtime, regular: any, adapter: any) {
   const engine = adapter.createSession(rt, trace)
   const chat = createChatText(S)
   const delivery = createDelivery(rt)
+  const conversationLocked = () => {
+    try {
+      return !!(rt as any).conversationLocked?.()
+    } catch {
+      return false
+    }
+  }
   function syncSettings() {
     if (!engine.syncSettings()) return
     generation++
@@ -262,7 +269,7 @@ export function createStreaming(rt: Runtime, regular: any, adapter: any) {
     refresh()
   }
   async function toggle(send = false) {
-    if (disposed) return
+    if (disposed || conversationLocked()) return
     if (delivering) return
     if (!active && destination && destination !== target()) { text = ""; destination = ""; failure = "" }
     if (!active && streaming) { text = ""; destination = ""; failure = "" }
@@ -312,10 +319,29 @@ export function createStreaming(rt: Runtime, regular: any, adapter: any) {
     rt.hold(false)
     refresh()
   }
+  async function suspendForConversation() {
+    if (active || text || failure) {
+      if (streaming && active && engine.resident && microphoneReady) {
+        releaseCapture()
+        chat.restore()
+      }
+      else discard()
+    }
+    await engine.waitIdle?.()
+  }
+  async function acquireResident() {
+    await suspendForConversation()
+    return engine.acquire()
+  }
+  function releaseConversation() {
+    engine.releaseAcquired?.()
+    refresh()
+  }
   rt.ctx.AddCommand({
     id: "dictate-live-experiment", title: `Ditado ao vivo (${adapter.label})`,
     group: "Voice", section: "prompt",
-    enabled: () => rt.settings.enabled && !regular.active(), run: () => { void toggle(false) },
+    enabled: () => rt.settings.enabled && !regular.active() && !conversationLocked(),
+    run: () => { if (!conversationLocked()) void toggle(false) },
   })
   // Native Enter submits through the host, so recognize its inbox entry to end
   // capture without resending. A draft tab becomes a real session on send: its
@@ -392,7 +418,7 @@ export function createStreaming(rt: Runtime, regular: any, adapter: any) {
     recording: () => active && microphoneReady && !stopping,
     state: () => ({ phase: delivering ? "sending" : active ? stopping ? "transcribing" : microphoneReady ? "recording" : "starting" : text && !failure ? "recording" : "idle",
       target: destination, progress: status, pending: null, experimental: true }),
-    toggle, stop, discard, syncSettings,
+    toggle, stop, discard, syncSettings, suspendForConversation, acquireResident, releaseConversation,
     dispose() {
       disposed = true; generation++
       endCapture?.({ code: 0 }); endCapture = null

@@ -162,14 +162,44 @@ export async function stopWhisper(): Promise<void> {
   if (shared[workerKey] === entry) delete shared[workerKey]
 }
 
-export async function transcribeWhisper(audio: Buffer, settings: SttSettings, signal?: AbortSignal): Promise<string> {
+export interface WhisperTranscript {
+  text: string
+  avgLogprob: number | null
+  detectedLanguage: string
+  detectedProbability: number
+}
+
+function transcriptDetails(payload: Record<string, unknown>): WhisperTranscript {
+  const text = typeof payload.text === "string" ? payload.text : (() => { throw new Error("O Whisper local devolveu uma transcrição inválida.") })()
+  let avgLogprob: number | null = null
+  const values: number[] = []
+  if (Array.isArray(payload.segments)) {
+    for (const segment of payload.segments) {
+      if (!segment || typeof segment !== "object") continue
+      const value = (segment as { avg_logprob?: unknown }).avg_logprob
+      if (typeof value === "number" && Number.isFinite(value)) values.push(value)
+    }
+  }
+  if (values.length) avgLogprob = values.reduce((sum, value) => sum + value, 0) / values.length
+  else {
+    const direct = payload.avg_logprob ?? payload.avgLogprob
+    if (typeof direct === "number" && Number.isFinite(direct)) avgLogprob = direct
+  }
+  const rawLanguage = payload.detected_language ?? payload.detectedLanguage ?? payload.language
+  const detectedLanguage = typeof rawLanguage === "string" ? rawLanguage.trim().toLowerCase() : ""
+  const rawProbability = payload.detected_language_probability ?? payload.detectedProbability ?? payload.language_probability
+  const detectedProbability = typeof rawProbability === "number" && Number.isFinite(rawProbability) ? rawProbability : 0
+  return { text: text.trim(), avgLogprob, detectedLanguage, detectedProbability }
+}
+
+export async function transcribeWhisperDetailed(audio: Buffer, settings: SttSettings, signal?: AbortSignal): Promise<WhisperTranscript> {
   signal?.throwIfAborted()
   // Keep the complete retry sequence inside the desktop's 180-second RPC limit.
   const operationSignal = AbortSignal.any([
     shared[shutdownKey]!.signal, AbortSignal.timeout(165_000), ...(signal ? [signal] : []),
   ])
   const boundary = `voice-${randomUUID()}`
-  const fields = [["language", settings.language.trim() || "auto"]]
+  const fields = [["language", settings.language.trim() || "auto"], ["response_format", "verbose_json"]]
   if (settings.prompt.trim()) fields.push(["prompt", settings.prompt.trim()])
   if (settings.temperature > 0) fields.push(["temperature", String(settings.temperature)])
   const body = Buffer.concat([
@@ -193,9 +223,9 @@ export async function transcribeWhisper(audio: Buffer, settings: SttSettings, si
       restart = false
       retryable = result.status === 408 || result.status === 429 || result.status >= 500
       if (result.status !== 200) throw new Error(`Whisper local: HTTP ${result.status} ao transcrever.`)
-      const payload = JSON.parse(result.text) as { text?: unknown } | null
-      if (typeof payload?.text !== "string") throw new Error("O Whisper local devolveu uma transcrição inválida.")
-      return payload.text.trim()
+      const payload = JSON.parse(result.text) as Record<string, unknown> | null
+      if (!payload || typeof payload !== "object") throw new Error("O Whisper local devolveu uma transcrição inválida.")
+      return transcriptDetails(payload)
     } catch (error) {
       // A lost/timed-out worker must be reaped before resending the same audio.
       // Do not stop a healthy worker for an HTTP rejection or a bad transcript.
@@ -212,6 +242,10 @@ export async function transcribeWhisper(audio: Buffer, settings: SttSettings, si
       })
     }
   }
+}
+
+export async function transcribeWhisper(audio: Buffer, settings: SttSettings, signal?: AbortSignal): Promise<string> {
+  return (await transcribeWhisperDetailed(audio, settings, signal)).text
 }
 
 /** Waiting for model startup must remain cancellable as well as HTTP inference. */

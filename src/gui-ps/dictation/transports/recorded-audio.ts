@@ -52,6 +52,7 @@ export function createRecordedAudio(rt: Runtime): Dictation {
   }
   let capture: any = null
   let disposed = false
+  let operation = 0
   let lastLevelFire = 0
   let ticker = 0
   const lifetime = new AbortController()
@@ -108,6 +109,7 @@ export function createRecordedAudio(rt: Runtime): Dictation {
       rt.toastError("Campo de mensagem não encontrado")
       return
     }
+    const op = ++operation
     state.phase = "starting"
     state.target = key
     state.error = ""
@@ -121,13 +123,14 @@ export function createRecordedAudio(rt: Runtime): Dictation {
     try {
       handle = await S.Audio.StartCaptureAsync({ format: "wav", sampleRate: 16000, channels: 1, maxSeconds: 600 })
     } catch (error) {
+      if (disposed || op !== operation) return
       state.phase = "idle"
       rt.hold(false)
       rt.toastError(`Não foi possível iniciar a gravação: ${errorMessage(error)}`)
       rt.refresh()
       return
     }
-    if (disposed) {
+    if (disposed || op !== operation) {
       try {
         if (handle) handle.Cancel()
       } catch {
@@ -136,6 +139,7 @@ export function createRecordedAudio(rt: Runtime): Dictation {
       return
     }
     if (!handle) {
+      if (op !== operation) return
       state.phase = "idle"
       rt.hold(false)
       rt.toastError("Não foi possível acessar o microfone")
@@ -169,39 +173,42 @@ export function createRecordedAudio(rt: Runtime): Dictation {
     if (!disposed && target() === key) S.Composer.Focus()
   }
 
-  async function deliver(): Promise<void> {
+  async function deliver(op: number): Promise<void> {
     const pending = state.pending
-    if (!pending) return
+    if (!pending || disposed || op !== operation) return
     if (pending.submit) {
       state.phase = "sending"
       state.progress = "Enviando…"
       rt.refresh()
     }
     await delivery.deliver(pending)
+    if (disposed || op !== operation) return
     resetIdle()
   }
 
   async function transcribe(): Promise<void> {
     const pending = state.pending
     if (!pending) return
+    const op = operation
     try {
       state.phase = "transcribing"
       state.error = ""
       if (pending.transcript) {
         state.progress = pending.submit ? "Enviando…" : "Inserindo texto…"
         rt.refresh()
-        await deliver()
+        await deliver(op)
         return
       }
       state.progress = "Transcrevendo…"
       rt.refresh()
       const output = await rt.rpc("transcribe", { audioBase64: pending.audioBase64, format: "wav" }, { timeout: 180 })
+      if (disposed || op !== operation) return
       const text = String((output && output.text) || "").trim()
       if (!text) throw new Error("Nenhuma fala reconhecida. Tente novamente ou descarte a gravação.")
       pending.transcript = text
-      await deliver()
+      await deliver(op)
     } catch (error) {
-      if (disposed) return
+      if (disposed || op !== operation) return
       const message = errorMessage(error)
       state.progress = ""
       state.error = message
@@ -215,6 +222,7 @@ export function createRecordedAudio(rt: Runtime): Dictation {
     if (disposed) return
     if (state.phase === "transcribing" || state.phase === "sending" || state.phase === "starting") return
     if (state.phase === "recording") {
+      const op = operation
       const handle = capture
       capture = null
       state.phase = "transcribing"
@@ -225,12 +233,12 @@ export function createRecordedAudio(rt: Runtime): Dictation {
       try {
         bytes = await handle.StopAsync()
       } catch (error) {
-        if (disposed) return
+        if (disposed || op !== operation) return
         resetIdle()
         rt.toastError(`O microfone foi interrompido: ${errorMessage(error)}`)
         return
       }
-      if (disposed) return
+      if (disposed || op !== operation) return
       if (!bytes || !bytes.length) {
         resetIdle()
         state.error = "Gravação vazia"
@@ -242,12 +250,12 @@ export function createRecordedAudio(rt: Runtime): Dictation {
       try {
         audioBase64 = await bytesToBase64(bytes, lifetime.signal)
       } catch (error) {
-        if (disposed) return
+        if (disposed || op !== operation) return
         resetIdle()
         rt.toastError(`Não foi possível preparar a gravação: ${errorMessage(error)}`)
         return
       }
-      if (disposed) return
+      if (disposed || op !== operation) return
       state.pending = {
         audioBase64,
         target: state.target,
@@ -288,16 +296,10 @@ export function createRecordedAudio(rt: Runtime): Dictation {
 
   function discard(): void {
     if (disposed) return
-    if (state.phase === "recording") {
-      ticker++
-      cancelCapture()
-      resetIdle()
-      return
-    }
-    if (state.pending && state.phase === "error") {
-      if (!state.pending.inserted) resetIdle()
-      else resetIdle()
-    }
+    operation++
+    ticker++
+    cancelCapture()
+    resetIdle()
   }
 
   async function retry(): Promise<void> {
@@ -308,6 +310,7 @@ export function createRecordedAudio(rt: Runtime): Dictation {
 
   function dispose(): void {
     disposed = true
+    operation++
     lifetime.abort()
     ticker++
     cancelCapture()

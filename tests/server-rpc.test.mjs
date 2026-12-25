@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
-import { readFileSync, rmSync } from "node:fs"
+import { existsSync, readFileSync, rmSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
 import { afterEach, test } from "node:test"
 import { loadServer } from "./helpers/server-module.mjs"
 
@@ -40,6 +42,148 @@ async function fixture(overrides = {}) {
   return { state, handlers, hooks, ctx, cleanup }
 }
 
+test("conversation endpoints reject missing credentials and non-POST requests", async () => {
+  const { handlers } = await fixture()
+  const prepared = await handlers.speakPrepare({ text: "probe" }, call())
+  const base = new URL(prepared.url).origin
+  for (const path of ["/conversation/tts", "/conversation/stt"]) {
+    const denied = await fetch(base + path, { method: "POST", body: "{}" })
+    assert.equal(denied.status, 403)
+    await denied.text()
+    const wrongMethod = await fetch(base + path)
+    assert.equal(wrongMethod.status, 405)
+    await wrongMethod.text()
+  }
+  await handlers.speakCancel({ id: prepared.id })
+})
+
+test("conversation shares resident endpoints, PCM framing and detailed STT, then revokes access", {
+  skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")),
+}, async () => {
+  const speechCalls = []
+  const sttCalls = []
+  const { handlers, state } = await fixture({
+    streamPreparedSpeech: async (...args) => {
+      speechCalls.push(args)
+      const frame = Buffer.alloc(8)
+      frame.writeUInt32LE(4)
+      args[2](frame)
+      args[2](Buffer.alloc(4))
+    },
+    transcribeWhisperDetailed: async (...args) => {
+      sttCalls.push(args)
+      return { text: "Olá.", avgLogprob: -0.2, detectedLanguage: "pt", detectedProbability: 0.95 }
+    },
+  })
+  const runtime = await handlers.conversationRuntime({ nemotron: { port: 12345, token: "resident" } }, call())
+  assert.equal(JSON.parse(runtime.env.VOICE_NEMOTRON_RPC).token, "resident")
+  const post = (path, body) => fetch(`${runtime.env.VOICE_TTS_URL}${path}?token=${runtime.env.VOICE_CONVERSATION_TOKEN}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  })
+  Object.assign(state.settings.tts, {
+    voice: "maya", libraLanguage: "auto", libraStyle: "cheerful",
+    libraPace: "slow", libraSeed: 123, libraTemperature: 0.75, libraGap: 0.6,
+  })
+  const speech = await post("/conversation/tts", { text: "Hello.", lang: "pt" })
+  assert.equal(speech.status, 200)
+  const pcm = Buffer.from(await speech.arrayBuffer())
+  assert.equal(pcm.readUInt32LE(0), 4)
+  assert.equal(pcm.readUInt32LE(8), 0)
+  for (const key of ["voice", "libraLanguage", "libraStyle", "libraPace", "libraSeed", "libraTemperature", "libraGap", "volume"]) {
+    assert.equal(speechCalls[0][1][key], state.settings.tts[key], `${key} follows saved settings`)
+  }
+  assert.equal(speechCalls[0][5], true, "cancellation preserves resident Libra")
+  const transcript = await post("/conversation/stt", { audioBase64: Buffer.from("audio").toString("base64"), language: "auto" })
+  assert.equal(transcript.status, 200)
+  assert.equal((await transcript.json()).avgLogprob, -0.2)
+  assert.equal(sttCalls[0][0].toString(), "audio")
+  assert.equal(sttCalls[0][1].provider, "whisper")
+  await handlers.conversationEnded({})
+  const revoked = await post("/conversation/tts", { text: "stale" })
+  assert.equal(revoked.status, 403)
+  await revoked.text()
+})
+
+test("conversation TTS delivers first PCM before synthesis finishes", {
+  skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")),
+  timeout: 10000,
+}, async () => {
+  let release
+  let finished = false
+  const gate = new Promise(resolve => { release = resolve })
+  const { handlers } = await fixture({
+    streamPreparedSpeech: async (_text, _settings, write) => {
+      const frame = Buffer.alloc(8)
+      frame.writeUInt32LE(4)
+      write(frame)
+      await gate
+      finished = true
+      write(Buffer.alloc(4))
+    },
+  })
+  const runtime = await handlers.conversationRuntime({ nemotron: { port: 12345, token: "resident" } }, call())
+  try {
+    const response = await fetch(`${runtime.env.VOICE_TTS_URL}/conversation/tts?token=${runtime.env.VOICE_CONVERSATION_TOKEN}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "Primeira frase." }),
+      signal: AbortSignal.timeout(5000),
+    })
+    const reader = response.body.getReader()
+    const first = await reader.read()
+    assert.equal(first.done, false)
+    assert.equal(first.value.byteLength, 8)
+    assert.equal(finished, false, "TTS must not wait for the entire synthesized response")
+    release()
+    while (!(await reader.read()).done) {}
+    assert.equal(finished, true)
+  } finally {
+    release()
+    await handlers.conversationEnded({})
+  }
+})
+
+for (const action of ["restart", "end"]) {
+  test(`conversation ${action} does not wait for a cancelled Libra stream to drain`, {
+    skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")),
+    timeout: 10000,
+  }, async () => {
+    let release
+    let timer
+    const gate = new Promise(resolve => { release = resolve })
+    const { handlers } = await fixture({
+      streamPreparedSpeech: async (_text, _settings, write) => {
+        const frame = Buffer.alloc(8)
+        frame.writeUInt32LE(4)
+        write(frame)
+        await gate
+      },
+    })
+    const input = { nemotron: { port: 12345, token: "resident" } }
+    const runtime = await handlers.conversationRuntime(input, call())
+    const response = await fetch(`${runtime.env.VOICE_TTS_URL}/conversation/tts?token=${runtime.env.VOICE_CONVERSATION_TOKEN}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "Fala pendente." }),
+      signal: AbortSignal.timeout(5000),
+    })
+    const reader = response.body.getReader()
+    await reader.read()
+    try {
+      const operation = action === "restart"
+        ? handlers.conversationRuntime(input, call())
+        : handlers.conversationEnded({ token: runtime.env.VOICE_CONVERSATION_TOKEN })
+      await Promise.race([
+        operation,
+        new Promise((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error("Lifecycle waited for the TTS drain")), 1000)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+      release()
+      await reader.cancel().catch(() => {})
+      await handlers.conversationEnded({})
+    }
+  })
+}
+
 test("server setup registers the RPC contract and emits TTS guidance only when enabled", async () => {
   const { state, handlers, hooks } = await fixture()
   assert.ok(state.registered !== undefined || handlers)
@@ -53,6 +197,70 @@ test("server setup registers the RPC contract and emits TTS guidance only when e
   const disabled = { system: [] }
   await hooks[0].fn(disabled)
   assert.deepEqual(disabled.system, [])
+})
+
+test("conversation runtime forwards menu volume including zero without amplification", {
+  skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")),
+}, async () => {
+  let whisperStarts = 0
+  const { handlers, state } = await fixture({ warmWhisper: async () => { whisperStarts++ } })
+  for (const [percent, expected] of [[0, "0"], [25, "0.25"], [90, "0.9"], [100, "1"]]) {
+    state.settings.tts.volume = percent
+    const runtime = await handlers.conversationRuntime({ nemotron: { port: 12345, token: "resident" } }, call())
+    const index = runtime.args.indexOf("--volume")
+    assert.ok(index >= 0)
+    assert.equal(runtime.args[index + 1], expected)
+    assert.equal(runtime.env.VOICE_STT_URL, undefined)
+    assert.equal(runtime.args[runtime.args.indexOf("--stt-lang") + 1],
+      state.settings.stt.provider === "nemotron" ? "auto" : state.settings.stt.language || "auto")
+  }
+  assert.equal(whisperStarts, 0, "live conversation must not start Whisper")
+  await handlers.conversationEnded({})
+})
+
+test("conversation runtime follows the independent model settings shown in the menu", {
+  skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")),
+}, async () => {
+  const { handlers, state } = await fixture()
+  for (const [provider, sttLanguage, ttsLanguage, expectedStt] of [
+    ["nemotron", "pt", "auto", "auto"],
+    ["nemotron", "en", "fr", "auto"],
+    ["whisper", "es", "de", "es"],
+    ["whisper", "", "auto", "auto"],
+  ]) {
+    Object.assign(state.settings.stt, { provider, language: sttLanguage })
+    Object.assign(state.settings.tts, {
+      voice: "maya", libraLanguage: ttsLanguage, libraStyle: "",
+      libraPace: "", libraTemperature: 0.7, libraGap: 0.8, volume: 25,
+    })
+    const runtime = await handlers.conversationRuntime({ nemotron: { port: 12345, token: "resident" } }, call())
+    const arg = (name) => runtime.args[runtime.args.indexOf(name) + 1]
+    assert.equal(arg("--lang"), ttsLanguage)
+    assert.equal(arg("--stt-lang"), expectedStt)
+    assert.equal(arg("--voice"), "maya")
+    assert.equal(arg("--style"), "")
+    assert.equal(arg("--temperature"), "0.7")
+    assert.equal(arg("--gap"), "0.8")
+    assert.equal(arg("--volume"), "0.25")
+    assert.equal(runtime.args.includes("--pace"), false)
+  }
+  await handlers.conversationEnded({})
+})
+
+test("late cleanup of an old conversation cannot revoke a newer runtime", {
+  skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")),
+}, async () => {
+  const { handlers } = await fixture()
+  const input = { nemotron: { port: 12345, token: "resident" } }
+  const old = await handlers.conversationRuntime(input, call())
+  const current = await handlers.conversationRuntime(input, call())
+  await handlers.conversationEnded({ token: old.env.VOICE_CONVERSATION_TOKEN })
+  const response = await fetch(`${current.env.VOICE_TTS_URL}/conversation/tts?token=${current.env.VOICE_CONVERSATION_TOKEN}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "test" }),
+  })
+  assert.equal(response.status, 200)
+  await response.arrayBuffer()
+  await handlers.conversationEnded({ token: current.env.VOICE_CONVERSATION_TOKEN })
 })
 
 test("warm models reports failures without aborting setup", async () => {

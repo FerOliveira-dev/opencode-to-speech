@@ -68,6 +68,7 @@ const labels = {
   "voice-send": ["Transcrever e enviar mensagem (Enter)", "Transcrever e enviar"],
   "voice-retry": ["Tentar novamente"],
   "voice-discard": ["Descartar áudio"],
+  "voice-conversation": ["Iniciar conversa por voz", "Encerrar conversa por voz"],
 }
 const tree = async () => (await rpc("tree")).tree.elements.map((node) => {
   if (node.role !== "button") return node
@@ -120,6 +121,32 @@ try {
   await rpc("hello")
   await wait("voice-mic")
   let nodes
+  nodes = await tree()
+  const micIdle = nodes.find((node) => node.key === "voice-mic")
+  const conversation = nodes.find((node) => node.key === "voice-conversation")
+  assert.ok(conversation, "conversation wave button mounted")
+  assert.ok(conversation.rect[0] > micIdle.rect[0], "conversation button is to the right of dictation")
+  assert.ok(Math.abs(conversation.rect[1] - micIdle.rect[1]) < 2, "conversation and dictation share the toolbar row")
+  await tap("voice-conversation")
+  await rpc("wait", { text: "Encerrar conversa por voz", timeout: 10 })
+  nodes = await tree()
+  assert.ok(status(nodes).includes("conversation=listening"), status(nodes))
+  await rpc("wait", { text: "Silenciar microfone da conversa", timeout: 10 })
+  await rpc("wait", { idle: true, timeout: 5 })
+  await rpc("snap", { path: `${dir}/conversation-active.png` })
+  await tap("Simulate voice audio")
+  await rpc("wait", { text: "level=0.875", timeout: 10 })
+  await rpc("wait", { idle: true, timeout: 5 })
+  await rpc("snap", { path: `${dir}/conversation-speaking.png` })
+  await tap("Silenciar microfone da conversa")
+  await rpc("wait", { text: "Ativar microfone da conversa", timeout: 10 })
+  await rpc("wait", { idle: true, timeout: 5 })
+  await rpc("snap", { path: `${dir}/conversation-muted.png` })
+  await tap("Ativar microfone da conversa")
+  await tap("voice-conversation")
+  await rpc("wait", { text: "Iniciar conversa por voz", timeout: 10 })
+  nodes = await tree()
+  assert.ok(status(nodes).includes("conversation=idle"), status(nodes))
   if (scene !== "draft") {
     const read = (await tree()).find(node => node.key === "voice-read-last")
     await input({ type: "move", x: read.rect[0] + 12, y: read.rect[1] + 12 })

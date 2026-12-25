@@ -42,8 +42,15 @@ export interface Readings {
   dispose(): void
 }
 
-export function createReadings(rt: Runtime, player: Player): Readings {
+export function createReadings(rt: Runtime, player: Player, options: { blocked?: () => boolean } = {}): Readings {
   const S = rt.S
+  const blocked = () => {
+    try {
+      return !!options.blocked?.()
+    } catch {
+      return false
+    }
+  }
   const state: ReadingState = { active: undefined, waiting: [] }
   let paused = false
   let disposed = false
@@ -52,6 +59,7 @@ export function createReadings(rt: Runtime, player: Player): Readings {
 
   const queue = createSpeechQueue<Reading>({
     async run(entry, signal) {
+      if (blocked()) return
       if (entry.automatic && !(rt.settings.enabled && rt.settings.tts.autoSpeak)) return
       const text = entry.text ?? (entry.load ? await entry.load() : "")
       signal.throwIfAborted()
@@ -71,7 +79,7 @@ export function createReadings(rt: Runtime, player: Player): Readings {
   })
 
   function enqueue(entry: Reading): boolean {
-    if (disposed) return false
+    if (disposed || blocked()) return false
     const accepted = queue.enqueue(entry)
     if (accepted) void resolveTurn(entry)
     return accepted
@@ -159,7 +167,7 @@ export function createReadings(rt: Runtime, player: Player): Readings {
 
   const autoRead = createAutoRead({
     sessions,
-    enabled: () => rt.settings.enabled && rt.settings.tts.autoSpeak,
+    enabled: () => rt.settings.enabled && rt.settings.tts.autoSpeak && !blocked(),
     enqueue: (session: any, text: any) => {
       const partID = `${text.assistantMessageID}:text:${text.ordinal}`
       return enqueue({
@@ -196,7 +204,7 @@ export function createReadings(rt: Runtime, player: Player): Readings {
     }
   }
   listen(S.Server.OnEvent("session.text.", { server: "*" }), (event: any) => {
-    if (disposed || !event || !event.data) return
+    if (disposed || blocked() || !event || !event.data) return
     const serverID = event.serverId || "local"
     try {
       if (event.type === "session.text.started") autoRead.textStarted(serverID, event.data)

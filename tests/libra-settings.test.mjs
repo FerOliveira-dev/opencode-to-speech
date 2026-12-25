@@ -52,6 +52,15 @@ test("factory defaults match the maintained voice profile", () => {
   assert.equal(normalizeSettings({ tts: { libraStyle: "", libraPace: "slow" } }).tts.libraPace, "")
 })
 
+test("voice conversation model selection is persisted and stale settings migrate safely", () => {
+  assert.equal(normalizeSettings(undefined).tts.conversationModel, "")
+  assert.equal(normalizeSettings({ tts: {} }).tts.conversationModel, "")
+  const settings = normalizeSettings({ tts: { conversationModel: " provider/model " } })
+  assert.equal(settings.tts.conversationModel, "provider/model")
+  assert.equal(normalizeSettings(settings).tts.conversationModel, "provider/model")
+  assert.equal(normalizeSettings({ tts: { conversationModel: 42 } }).tts.conversationModel, "")
+})
+
 test("Plugin volume defaults to 90 and preserves zero without amplification", () => {
   assert.equal(normalizeSettings({ tts: {} }).tts.volume, 90)
   for (const volume of [0, 25, 50, 100]) assert.equal(normalizeSettings({ tts: { volume } }).tts.volume, volume)

@@ -4,6 +4,7 @@ import { plugin, createRuntime } from "../../src/gui-ps/core"
 import { createDictationController as createDictation } from "../../src/gui-ps/dictation/controller"
 import { installDictationEnter } from "../../src/gui-ps/dictation-enter"
 import { installComposerControls } from "../../src/gui-ps/composer-controls"
+import { createConversationController } from "../../src/gui-ps/conversation"
 import { installReadingShortcut } from "../../src/gui-ps/reading-controls"
 
 module.exports = plugin.defineWindow((ctx: any) => {
@@ -37,6 +38,13 @@ module.exports = plugin.defineWindow((ctx: any) => {
   }
   const dictate = createDictation(rt)
   installDictationEnter(rt, dictate)
+  const conversation = createConversationController(rt)
+  conversation.setBackend({ async start() {}, async stop() {} })
+  ctx.AddComposerPill({
+    id: "simulate-voice-audio",
+    show: () => ({ label: "Simulate voice audio" }),
+    run: () => { conversation.setLevel(0.875) },
+  })
   // Deterministic playback state to exercise the real toolbar renderer/cache.
   // Audio playback/cancellation itself is covered by gui-ps-player tests.
   let speaking = false
@@ -62,7 +70,7 @@ module.exports = plugin.defineWindow((ctx: any) => {
       },
     },
   }
-  installComposerControls(rt, dictate, reading as any)
+  installComposerControls(rt, dictate, reading as any, conversation)
   installReadingShortcut(rt, reading.player as any, reading.readings as any, reading.readLast, "Ouvir última resposta")
   ctx.AddComposerPill({
     id: "simulate-reading",
@@ -86,7 +94,7 @@ module.exports = plugin.defineWindow((ctx: any) => {
     id: "native-test-status",
     show: () => {
       rt.sig.Version()
-      return { label: `phase=${dictate.state.phase};held=${held};sent=${sent};pending=${!!dictate.state.pending};inserted=${dictate.state.pending?.inserted};text=${JSON.stringify(services.Composer.Text())}` }
+      return { label: `phase=${dictate.state.phase};conversation=${conversation.state.phase};held=${held};sent=${sent};pending=${!!dictate.state.pending};inserted=${dictate.state.pending?.inserted};level=${conversation.state.level};text=${JSON.stringify(services.Composer.Text())}` }
     },
   })
   ctx.AddComposerPill({
@@ -94,5 +102,5 @@ module.exports = plugin.defineWindow((ctx: any) => {
     show: () => ({ label: "Fail next" }),
     run: () => { failNext = true },
   })
-  ctx.Disposing.Connect(() => dictate.dispose())
+  ctx.Disposing.Connect(() => { dictate.dispose(); conversation.dispose() })
 })

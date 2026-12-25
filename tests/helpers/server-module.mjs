@@ -6,6 +6,7 @@ import { importBuild } from "./build-module.mjs"
 export function serverStubs() {
   const relative = new Set([
     "./service", "./stt/remote/providers", "./tts", "./libra", "./stt/registry",
+    "./stt/whisper/transcribe",
     "./local-setup", "./capture-runtime", "./local-model-install", "./gpus",
   ])
   const bare = new Set(["@opencode/plugin", "@opencode/plugin/rpc"])
@@ -64,6 +65,14 @@ function stub(path) {
         export const releaseLibra = call("releaseLibra", async () => {})
         export const stopLibra = call("stopLibra", async () => {})
         export const warmLibra = call("warmLibra", async () => {})
+      `
+    case "./stt/whisper/transcribe":
+      return `
+        const state = () => ${api}
+        export const transcribeWhisperDetailed = (...args) => state().transcribeWhisperDetailed ? state().transcribeWhisperDetailed(...args) : Promise.resolve({ text: "transcribed", avgLogprob: -0.1, detectedLanguage: "pt", detectedProbability: 0.9 })
+        export const transcribeWhisper = (...args) => state().transcribeWhisper ? state().transcribeWhisper(...args) : transcribeWhisperDetailed(...args).then((value) => value.text)
+        export const warmWhisper = () => state().warmWhisper ? state().warmWhisper() : Promise.resolve()
+        export const stopWhisper = () => state().stopWhisper ? state().stopWhisper() : Promise.resolve()
       `
     case "./stt/registry":
       return `

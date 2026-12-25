@@ -249,9 +249,10 @@ export async function streamSpeech(text: string, tts: TtsSettings, write: (chunk
 }
 
 /** Server-prepared blocks have already passed through normalization exactly once. */
-export async function streamPreparedSpeech(text: string, tts: TtsSettings, write: (chunk: Buffer) => void, signal?: AbortSignal, format?: "wav"): Promise<void> {
+export async function streamPreparedSpeech(text: string, tts: TtsSettings, write: (chunk: Buffer) => void, signal?: AbortSignal, format?: "wav", drainOnAbort = false): Promise<void> {
   let started = false
   await synthesizeLibra([text], signal, {
+    drainOnAbort,
     engine: "libra", voice: tts.voice, style: tts.libraStyle, lang: tts.libraLanguage, pace: tts.libraPace, seed: tts.libraSeed, temperature: tts.libraTemperature, gap: tts.libraGap, gpu: tts.libraGpu ?? undefined,
     onAudio: (pcm) => {
       if (format === "wav") {

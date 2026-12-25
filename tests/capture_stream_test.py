@@ -1,4 +1,6 @@
 import importlib.util
+import json
+import socket
 import sys
 import threading
 import types
@@ -200,6 +202,81 @@ class ContinuousCaptureTest(unittest.TestCase):
         self.assertEqual(
             dictate.clean_transcript("Bom dia, tudo bem? <pt-PT>  Tudo certo <en-US>"),
             "Bom dia, tudo bem? Tudo certo")
+
+    def test_resident_rpc_serves_conversation_and_cleans_streaming_text(self):
+        class Samples:
+            def __init__(self, pcm): self.pcm = pcm
+            def astype(self, _dtype): return self
+            def __truediv__(self, _divisor): return self
+
+        class Stream:
+            def __init__(self):
+                self.options = {}
+                self.received = []
+                self.finished = False
+                self.drained = False
+            def set_option(self, key, value): self.options[key] = value
+            def get_option(self, key): return self.options[key]
+            def accept_waveform(self, rate, samples):
+                self.received.append(samples.pcm)
+                self.rate = rate
+            def input_finished(self): self.finished = True
+
+        class Recognizer:
+            def __init__(self):
+                self.stream = None
+                self.offline_calls = []
+            def create_stream(self):
+                self.stream = Stream()
+                return self.stream
+            def is_ready(self, stream):
+                return len(stream.received) > getattr(self, "decoded", 0) or (stream.finished and not stream.drained)
+            def decode_stream(self, stream):
+                self.decoded = len(stream.received)
+                if stream.finished:
+                    stream.drained = True
+            def get_result_all(self, stream):
+                return types.SimpleNamespace(
+                    text=f"Parcial {len(stream.received)}. <pt-BR>", tokens=[])
+            def transcribe_offline(self, pcm, rate, language):
+                self.offline_calls.append((pcm, rate, language))
+                return "Texto final, oficial. <pt-BR>"
+
+        def send(file, payload):
+            file.write((json.dumps(payload) + "\n").encode("utf-8"))
+            file.flush()
+
+        def receive(file):
+            return json.loads(file.readline().decode("utf-8"))
+
+        recognizer = Recognizer()
+        numpy = types.SimpleNamespace(frombuffer=lambda data, dtype: Samples(data), float32="float32")
+        with patch.dict(sys.modules, {"numpy": numpy}):
+            info, server = dictate.start_rpc_server(recognizer, None)
+            try:
+                with socket.create_connection((info["host"], info["port"]), timeout=2) as sock:
+                    file = sock.makefile("rwb")
+                    send(file, {"token": "errado"})
+                    self.assertEqual(receive(file), {"event": "error", "message": "token inválido"})
+                with socket.create_connection((info["host"], info["port"]), timeout=2) as sock:
+                    file = sock.makefile("rwb")
+                    send(file, {"token": info["token"]})
+                    self.assertEqual(receive(file), {"event": "ready"})
+                    send(file, {"cmd": "start", "language": "pt-BR", "rate": 48000})
+                    self.assertEqual(receive(file), {"event": "ready"})
+                    self.assertEqual(recognizer.stream.options, {"language": "pt-BR", "keep_leading_punct": "1"})
+                    pcm = b"\x01\x00\x02\x00"
+                    send(file, {"cmd": "audio", "pcm": pcm.hex()})
+                    self.assertEqual(receive(file), {"event": "partial", "text": "Parcial 1."})
+                    send(file, {"cmd": "finalize"})
+                    self.assertEqual(receive(file), {"event": "final", "text": "Texto final, oficial."})
+                    self.assertTrue(recognizer.stream.finished)
+                    self.assertEqual(recognizer.offline_calls, [(pcm, 48000, "pt-BR")])
+                    send(file, {"cmd": "close"})
+                    self.assertEqual(receive(file), {"event": "closed"})
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ interface LibraOptions {
   gap?: number
   gpu?: number | null
   warm?: boolean
+  drainOnAbort?: boolean
   onAudio?: (pcm: Buffer) => void
 }
 
@@ -39,6 +40,7 @@ interface Generation {
   idleTimeoutMs: number
   onAudio?: (pcm: Buffer) => void
   streamedBytes?: number
+  cancelled?: Error
 }
 
 interface Worker {
@@ -162,7 +164,8 @@ function receiveStream(worker: Worker, pending: Generation, part: Buffer): void 
       if (!pending.size) {
         if (!pending.streamedBytes || part.length) { void terminate(worker, new Error("Stream Libra inválido.")); return }
         detach(worker)
-        pending.resolve(Buffer.alloc(0))
+        if (pending.cancelled) pending.reject(pending.cancelled)
+        else pending.resolve(Buffer.alloc(0))
         return
       }
       if (pending.size % 2 || pending.size > MAX_AUDIO_BYTES || (pending.streamedBytes ?? 0) + pending.size > MAX_AUDIO_BYTES) {
@@ -180,7 +183,7 @@ function receiveStream(worker: Worker, pending: Generation, part: Buffer): void 
     pending.parts = []
     pending.bytes = 0
     pending.size = undefined
-    try { pending.onAudio!(audio) } catch (error) {
+    try { if (!pending.cancelled) pending.onAudio!(audio) } catch (error) {
       void terminate(worker, error instanceof Error ? error : new Error("Falha no stream Libra."), false)
       return
     }
@@ -334,6 +337,12 @@ async function synthesizeOnce(
   worker.stderr = ""
   return new Promise<Buffer>((resolve, reject) => {
     const abort = () => {
+      if (options.drainOnAbort && options.onAudio && worker.pending) {
+        // Silence immediately, but consume the remaining framed PCM before
+        // admitting the next request. The model stays loaded in this process.
+        worker.pending.cancelled = new Error("Leitura cancelada.")
+        return
+      }
       void terminate(worker, new Error("Leitura cancelada."), false).then(() => {
         if (state.libraEnabled && engine === "libra") void warmLibra(undefined, options).catch(() => {})
       })

@@ -13,7 +13,14 @@ function stopReading(player: Player, readings: Readings): void {
   player.stop()
 }
 
-export function installReadingShortcut(rt: Runtime, player: Player, readings: Readings, readLast: () => void, title: string) {
+export function installReadingShortcut(rt: Runtime, player: Player, readings: Readings, readLast: () => void, title: string, blocked?: () => boolean) {
+  const isBlocked = () => {
+    try {
+      return !!((blocked ?? (rt as any).conversationLocked)?.())
+    } catch {
+      return false
+    }
+  }
   rt.ctx.AddCommand({
     id: "read-aloud",
     title,
@@ -23,9 +30,10 @@ export function installReadingShortcut(rt: Runtime, player: Player, readings: Re
     editable: true,
     enabled: () => {
       rt.sig.Version()
-      return canStop(player, readings) || (rt.settings.enabled && !!rt.S.Sessions.Routed()?.id)
+      return !isBlocked() && (canStop(player, readings) || (rt.settings.enabled && !!rt.S.Sessions.Routed()?.id))
     },
     run: () => {
+      if (isBlocked()) return false
       if (canStop(player, readings)) stopReading(player, readings)
       else if (rt.settings.enabled && rt.S.Sessions.Routed()?.id) readLast()
     },

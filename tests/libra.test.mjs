@@ -175,6 +175,23 @@ test("cancelled Libra generation replaces the shared worker only while enabled",
   } finally { await releaseLibra(owner) }
 }))
 
+test("conversation cancellation drains stale PCM and reuses the same Libra process", () => libraFixture(async (options) => {
+  await warmLibra(undefined, options)
+  const pid = await readFile(join(options.modelPath, "worker.pid"), "utf8")
+  const controller = new AbortController()
+  let received = 0
+  await assert.rejects(synthesizeLibra(["conversation"], controller.signal, {
+    ...options, drainOnAbort: true,
+    onAudio: () => { received++; controller.abort() },
+  }), /cancelada/)
+  assert.equal(received, 1)
+  assert.equal(await readFile(join(options.modelPath, "worker.pid"), "utf8"), pid)
+  const frames = []
+  await synthesizeLibra(["next turn"], undefined, { ...options, onAudio: (pcm) => frames.push(pcm) })
+  assert.equal(Buffer.concat(frames).length, 4800)
+  assert.equal(await readFile(join(options.modelPath, "worker.pid"), "utf8"), pid)
+}))
+
 test("invalid streamed frames retire the worker and allow retry", () => libraFixture(async (options) => {
   await assert.rejects(synthesizeLibra(["invalid-stream"], undefined, { ...options, onAudio: () => {} }), /inválido/)
   await assertExited(options.modelPath)

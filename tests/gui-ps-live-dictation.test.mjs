@@ -58,6 +58,18 @@ test("STT parameter changes reload Nemotron after exit without erasing draft", a
   assert.equal(f.calls.filter(([kind]) => kind === "spawn").length, 2)
   f.live.dispose()
 })
+
+test("conversation lock blocks direct streaming dictation", async () => {
+  const f = fixture(true)
+  await f.flush(); f.event({ event: "ready" }); await f.flush()
+  f.rt.conversationLocked = () => true
+  await f.live.toggle()
+  await f.flush()
+  assert.equal(f.live.active(), false)
+  assert.equal(f.calls.some(([kind, value]) => kind === "write" && value === "start\n"), false)
+  assert.equal(f.state.draft, "Rascunho")
+  f.live.dispose()
+})
 test("worker source revision changes reload before the next capture", async () => {
   const f = fixture(true)
   f.state.revision = "old"

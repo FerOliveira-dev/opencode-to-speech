@@ -1,6 +1,8 @@
 """Native-host supervised, local streaming dictation with automatic language."""
 import json
 import re
+import secrets
+import socketserver
 import sys
 import threading
 from pathlib import Path
@@ -18,6 +20,7 @@ def clean_transcript(text):
     return re.sub(r"\s+", " ", cleaned).strip()
 
 _output_lock = threading.Lock()
+decode_lock = threading.Lock()
 
 
 # NVIDIA cuDNN's libraries depend on each other; load dependencies first so
@@ -114,10 +117,123 @@ def configure_stream(stream, language="auto"):
     stream.set_option("keep_leading_punct", "1")
 
 
+def open_stream(recognizer):
+    return recognizer.create_stream()
+
+
+class RecognizerRpcHandler(socketserver.StreamRequestHandler):
+    """External streaming recognition for conversation mode on the resident model."""
+
+    def _send(self, payload):
+        self.wfile.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+        self.wfile.flush()
+
+    def handle(self):
+        stream = None
+        language = "auto"
+        rate = 16000
+        active = False
+        captured = bytearray()
+        recognizer = self.server.recognizer
+        try:
+            line = self.rfile.readline(4096)
+            if not line:
+                return
+            auth = json.loads(line.decode("utf-8"))
+            if auth.get("token") != self.server.token:
+                self._send({"event": "error", "message": "token inválido"})
+                return
+            self._send({"event": "ready"})
+            import numpy as np
+            for raw in self.rfile:
+                try:
+                    message = json.loads(raw.decode("utf-8"))
+                except Exception:
+                    self._send({"event": "error", "message": "comando inválido"})
+                    continue
+                command = message.get("cmd")
+                if command == "start":
+                    control = self.server.control
+                    if control is not None:
+                        with control["lock"]:
+                            if control["busy"]:
+                                self._send({"event": "error", "message": "captura normal ocupada"})
+                                continue
+                    language = str(message.get("language") or "auto")
+                    rate = int(message.get("rate") or 16000)
+                    with decode_lock:
+                        stream = open_stream(recognizer)
+                        configure_stream(stream, language)
+                    captured = bytearray()
+                    active = True
+                    self._send({"event": "ready"})
+                elif command == "audio":
+                    if not active or stream is None:
+                        self._send({"event": "error", "message": "stream não iniciado"})
+                        continue
+                    pcm = bytes.fromhex(str(message.get("pcm") or ""))
+                    with decode_lock:
+                        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+                        stream.accept_waveform(rate, samples)
+                        while recognizer.is_ready(stream):
+                            recognizer.decode_stream(stream)
+                        text = clean_transcript(recognizer.get_result_all(stream).text)
+                    captured.extend(pcm)
+                    self._send({"event": "partial", "text": text})
+                elif command == "finalize":
+                    if not active or stream is None:
+                        self._send({"event": "error", "message": "stream não iniciado"})
+                        continue
+                    with decode_lock:
+                        stream.input_finished()
+                        while recognizer.is_ready(stream):
+                            recognizer.decode_stream(stream)
+                        text = clean_transcript(recognizer.get_result_all(stream).text)
+                        try:
+                            offline = clean_transcript(recognizer.transcribe_offline(
+                                bytes(captured), rate, language))
+                            if offline:
+                                text = offline
+                        except Exception:
+                            pass
+                    active = False
+                    stream = None
+                    captured = bytearray()
+                    self._send({"event": "final", "text": text})
+                elif command == "cancel":
+                    active = False
+                    stream = None
+                    captured = bytearray()
+                    self._send({"event": "cancelled"})
+                elif command == "close":
+                    self._send({"event": "closed"})
+                    return
+                else:
+                    self._send({"event": "error", "message": "comando desconhecido"})
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+        except Exception as error:
+            try:
+                self._send({"event": "error", "message": str(error)})
+            except Exception:
+                pass
+
+
+def start_rpc_server(recognizer, control=None):
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), RecognizerRpcHandler)
+    server.daemon_threads = True
+    server.allow_reuse_address = True
+    server.recognizer = recognizer
+    server.control = control
+    server.token = secrets.token_hex(16)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True).start()
+    return {"host": "127.0.0.1", "port": int(server.server_address[1]), "token": server.token}, server
+
+
 def recognize(recognizer, control=None, language="auto"):
     import numpy as np
     from microphone import Microphone
-    stream = recognizer.create_stream()
+    stream = open_stream(recognizer)
     configure_stream(stream, language)
     last_text = ""
     captured_audio = bytearray()
@@ -142,7 +258,8 @@ def recognize(recognizer, control=None, language="auto"):
             command_thread.start()
         def publish(final=False, final_text=None):
             nonlocal last_text
-            raw = recognizer.get_result_all(stream)
+            with decode_lock:
+                raw = recognizer.get_result_all(stream)
             partial = clean_transcript(raw.text if final_text is None else final_text)
             if not final and partial == last_text:
                 return
@@ -162,22 +279,25 @@ def recognize(recognizer, control=None, language="auto"):
                     break
                 samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
                 captured_audio.extend(pcm)
-                stream.accept_waveform(microphone.rate, samples)
-                while recognizer.is_ready(stream) and not stopped.is_set():
-                    recognizer.decode_stream(stream)
+                with decode_lock:
+                    stream.accept_waveform(microphone.rate, samples)
+                    while recognizer.is_ready(stream) and not stopped.is_set():
+                        recognizer.decode_stream(stream)
                 if stopped.is_set():
                     break
                 publish()
             # First drain the live stream, then run the official checkpoint on
             # the complete in-memory utterance. Its offline decoder restores
             # native punctuation and capitalization without another model.
-            stream.input_finished()
-            while recognizer.is_ready(stream):
-                recognizer.decode_stream(stream)
+            with decode_lock:
+                stream.input_finished()
+                while recognizer.is_ready(stream):
+                    recognizer.decode_stream(stream)
             final_text = None
             try:
-                offline_text = recognizer.transcribe_offline(
-                    bytes(captured_audio), microphone.rate, stream.get_option("language"))
+                with decode_lock:
+                    offline_text = recognizer.transcribe_offline(
+                        bytes(captured_audio), microphone.rate, stream.get_option("language"))
                 if clean_transcript(offline_text):
                     final_text = offline_text
             except Exception:
@@ -230,7 +350,8 @@ if __name__ == "__main__":
             recognizer = load(model)
             with control["lock"]:
                 control["busy"] = False
-            emit({"event": "ready"})
+            rpc_info, rpc_server = start_rpc_server(recognizer, control)
+            emit({"event": "ready", "rpc": rpc_info})
             while True:
                 command = commands_queue.get()
                 if command == "shutdown":
@@ -243,7 +364,7 @@ if __name__ == "__main__":
                     finally:
                         with control["lock"]:
                             control["busy"] = False
-                    emit({"event": "ready"})
+                    emit({"event": "ready", "rpc": rpc_info})
         elif command == "start":
             recognize(load(model), language=language)
     except Exception as error:

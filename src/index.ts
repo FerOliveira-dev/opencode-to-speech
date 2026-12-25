@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { createServer } from "node:http"
-import { randomUUID } from "node:crypto"
-import { appendFileSync, mkdirSync } from "node:fs"
+import { randomUUID, timingSafeEqual } from "node:crypto"
+import { appendFileSync, existsSync, mkdirSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -12,10 +12,12 @@ import { cleanForSpeech, synthesize, splitForSpeech, streamPreparedSpeech, ttsMi
 import { LIBRA_VOICES, normalizeSettings, maskKey, isMaskedKey, type TtsSettings, type VoiceSettings } from "./settings"
 import { retainLibra, releaseLibra, stopLibra, warmLibra } from "./libra"
 import { stopRecordedStt, transcribeRecordedAudio, warmSelectedStt } from "./stt/registry"
+import { transcribeWhisperDetailed } from "./stt/whisper/transcribe"
 import { setupStatus } from "./local-setup"
 import { captureRuntime } from "./capture-runtime"
 import { createLocalModelInstaller } from "./local-model-install"
 import { detectGpus } from "./gpus"
+import { createVoiceHistoryStore } from "./voice-history"
 
 // Server part: storage-backed settings, the RPC implementations, and the
 // session lookup used by the GUI to read a reply aloud. All audio work
@@ -65,10 +67,47 @@ function cacheSet(key: string, audio: Buffer): void {
   }
 }
 
+const CONVERSATION_TTS_LIMIT = 512 * 1024
+const CONVERSATION_STT_LIMIT = 48 * 1024 * 1024
+
+function requestError(status: number, message: string): Error & { status: number } {
+  const error = new Error(message) as Error & { status: number }
+  error.status = status
+  return error
+}
+
+async function readRequestJson(request: any, limit: number): Promise<any> {
+  const declared = Number(request.headers?.["content-length"])
+  if (Number.isFinite(declared) && declared > limit) throw requestError(413, "Corpo grande demais.")
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of request) {
+    const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    total += part.length
+    if (total > limit) throw requestError(413, "Corpo grande demais.")
+    chunks.push(part)
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks, total).toString("utf8"))
+  } catch {
+    throw requestError(400, "Corpo JSON inválido.")
+  }
+}
+
+function sendJson(response: any, status: number, payload: unknown): void {
+  if (response.destroyed || response.writableEnded) return
+  response.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  })
+  response.end(JSON.stringify(payload))
+}
+
 export default Plugin.define({
   id: "opencode-to-speech",
   async setup(ctx) {
     const modelInstaller = createLocalModelInstaller()
+    const voiceHistory = createVoiceHistoryStore(ctx.storage)
     const libraOwner = Symbol("voice-location")
     retainLibra(libraOwner)
     const ttsGuidanceHook = await ctx.session.hook("context", async (event) => {
@@ -124,11 +163,145 @@ export default Plugin.define({
     const streams = new Map<string, SpeechStream>()
     const token = randomUUID()
     let port = 0
+    let conversationToken = ""
+    let conversationSpeech: { abort: AbortController; done: Promise<void> } | null = null
+
+    function conversationAuthorized(value: string | null): boolean {
+      if (!conversationToken || typeof value !== "string") return false
+      const provided = Buffer.from(value)
+      const expected = Buffer.from(conversationToken)
+      return provided.length === expected.length && timingSafeEqual(provided, expected)
+    }
+
+    async function handleConversationTts(request: any, response: any): Promise<void> {
+      let payload: any
+      try {
+        payload = await readRequestJson(request, CONVERSATION_TTS_LIMIT)
+      } catch (error: any) {
+        sendJson(response, error?.status || 400, { error: error?.message || "Requisição inválida." })
+        return
+      }
+      const text = typeof payload?.text === "string" ? payload.text : ""
+      const settings = await loadSettings(ctx)
+      if (!settings.enabled || settings.tts.engine !== "libra") {
+        sendJson(response, 503, { error: "O plugin de voz está desativado." })
+        return
+      }
+      // Persisted TTS settings are authoritative, not a language inferred by
+      // the microphone worker or supplied in an older conversation request.
+      const language = settings.tts.libraLanguage
+      const tts: TtsSettings = { ...settings.tts }
+      const prepared = cleanForSpeech(text, language)
+      const hasSpeech = /[\p{L}\p{N}]/u.test(prepared)
+
+      const previous = conversationSpeech
+      if (previous) {
+        previous.abort.abort(new Error("Fala substituída."))
+        await previous.done.catch(() => undefined)
+      }
+      if (!hasSpeech) {
+        response.writeHead(200, {
+          "Content-Type": "application/x-libra-pcm",
+          "Cache-Control": "no-store",
+        })
+        response.end(Buffer.alloc(4))
+        return
+      }
+
+      const abort = new AbortController()
+      let finish!: () => void
+      const done = new Promise<void>((resolve) => { finish = resolve })
+      const active = { abort, done }
+      conversationSpeech = active
+      let closed = false
+      response.on("close", () => {
+        closed = true
+        abort.abort(new Error("Conexão de fala encerrada."))
+      })
+      response.writeHead(200, {
+        "Content-Type": "application/x-libra-pcm",
+        "Cache-Control": "no-store",
+      })
+      try {
+        await streamPreparedSpeech(
+          prepared,
+          tts,
+          (chunk) => {
+            if (!closed) response.write(chunk)
+          },
+          abort.signal,
+          undefined,
+          true,
+        )
+        if (!closed) response.end()
+      } catch {
+        if (!closed) response.destroy()
+      } finally {
+        if (conversationSpeech === active) conversationSpeech = null
+        finish()
+      }
+    }
+
+    async function handleConversationStt(request: any, response: any): Promise<void> {
+      let payload: any
+      try {
+        payload = await readRequestJson(request, CONVERSATION_STT_LIMIT)
+      } catch (error: any) {
+        sendJson(response, error?.status || 400, { error: error?.message || "Requisição inválida." })
+        return
+      }
+      const audioBase64 = typeof payload?.audioBase64 === "string" ? payload.audioBase64 : ""
+      const language = typeof payload?.language === "string" && payload.language.trim() ? payload.language.trim() : "auto"
+      const settings = await loadSettings(ctx)
+      if (!settings.enabled) {
+        sendJson(response, 503, { error: "O plugin de voz está desativado." })
+        return
+      }
+      if (!audioBase64) {
+        sendJson(response, 400, { error: "Áudio ausente." })
+        return
+      }
+      const audio = Buffer.from(audioBase64, "base64")
+      if (!audio.length) {
+        sendJson(response, 400, { error: "Áudio vazio." })
+        return
+      }
+      const abort = new AbortController()
+      request.on?.("aborted", () => abort.abort(new Error("Requisição de transcrição encerrada.")))
+      response.on("close", () => {
+        if (!response.writableEnded) abort.abort(new Error("Conexão de transcrição encerrada."))
+      })
+      try {
+        const transcript = await transcribeWhisperDetailed(
+          audio,
+          { ...settings.stt, provider: "whisper", language },
+          abort.signal,
+        )
+        sendJson(response, 200, transcript)
+      } catch (error: any) {
+        sendJson(response, 502, { error: error instanceof Error ? error.message : String(error) })
+      }
+    }
 
     const server = createServer((request, response) => {
       void (async () => {
         try {
           const url = new URL(request.url ?? "/", "http://127.0.0.1")
+          if (url.pathname === "/conversation/tts" || url.pathname === "/conversation/stt") {
+            if (request.method !== "POST") {
+              response.writeHead(405, { Allow: "POST" })
+              response.end()
+              return
+            }
+            if (!conversationAuthorized(url.searchParams.get("token"))) {
+              response.writeHead(403)
+              response.end()
+              return
+            }
+            if (url.pathname === "/conversation/tts") await handleConversationTts(request, response)
+            else await handleConversationStt(request, response)
+            return
+          }
           if (url.pathname !== "/voice") {
             response.writeHead(404)
             response.end()
@@ -197,6 +370,15 @@ export default Plugin.define({
     }
 
     await ctx.rpc.register(Voice, {
+      voiceHistoryLoad: async (input) => {
+        const { server, sessionID } = input as { server: string; sessionID: string }
+        return { entries: await voiceHistory.load(server, sessionID) }
+      },
+      voiceHistoryAppend: async (input) => {
+        const { server, sessionID, role, text } = input as { server: string; sessionID: string; role: string; text: string }
+        await voiceHistory.append(server, sessionID, { role, text })
+        return {}
+      },
       captureRuntime: async (input) => captureRuntime((input as { engine?: string }).engine, (await loadSettings(ctx)).stt),
       playbackRuntime: async () => ({
         platform: process.platform,
@@ -206,6 +388,73 @@ export default Plugin.define({
           import.meta.url,
         )),
       }),
+      conversationRuntime: async (input, call) => {
+        const settings = await loadSettings(ctx)
+        if (!settings.enabled) {
+          const message = "O plugin de voz está desativado."
+          return call.error("provider_error", message, { message })
+        }
+        if (!port) {
+          const message = "O servidor local de áudio da conversa não iniciou."
+          return call.error("provider_error", message, { message })
+        }
+        const program = join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")
+        if (!existsSync(program)) {
+          const message = "Instale o Nemotron em STT para preparar a conversa por voz."
+          return call.error("provider_error", message, { message })
+        }
+        const nemotron = (input as any)?.nemotron
+        const nemotronHost = nemotron && typeof nemotron.host === "string" && nemotron.host ? nemotron.host : "127.0.0.1"
+        const nemotronPort = nemotron && Number.isInteger(nemotron.port) ? nemotron.port : 0
+        const nemotronToken = nemotron && typeof nemotron.token === "string" ? nemotron.token : ""
+        if (!nemotronPort || !nemotronToken) {
+          const message = "O serviço do Nemotron residente não está disponível para a conversa por voz."
+          return call.error("provider_error", message, { message })
+        }
+        const worker = fileURLToPath(new URL("../tools/conversation/worker.py", import.meta.url))
+        const previous = conversationSpeech
+        if (previous) {
+          previous.abort.abort(new Error("Conversa reiniciada."))
+          // The shared Libra queue owns draining cancelled synthesis. Starting
+          // the microphone must not wait for that drain (which may be slow).
+        }
+        conversationToken = randomUUID()
+        const language = settings.tts.libraLanguage
+        // Match the STT panel: Nemotron uses automatic detection. Other
+        // providers expose their saved language; never borrow the TTS one.
+        const sttLanguage = settings.stt.provider === "nemotron" ? "auto" : settings.stt.language || "auto"
+        const args = [
+          worker,
+          "--voice", settings.tts.voice,
+          "--style", settings.tts.libraStyle || "",
+          "--lang", language,
+          "--stt-lang", sttLanguage,
+          "--temperature", String(settings.tts.libraTemperature),
+          "--gap", String(settings.tts.libraGap),
+          "--volume", String(Math.max(0, Math.min(1, settings.tts.volume / 100))),
+        ]
+        if (settings.tts.libraPace) args.push("--pace", settings.tts.libraPace)
+        const baseUrl = `http://127.0.0.1:${port}`
+        const vadModel = join(homedir(), ".local/share/opencode/voice-models/nemotron/silero_vad.onnx")
+        const env: Record<string, string> = {
+          PYTHONUNBUFFERED: "1",
+          VOICE_TTS_URL: baseUrl,
+          VOICE_CONVERSATION_TOKEN: conversationToken,
+          VOICE_NEMOTRON_RPC: JSON.stringify({ host: nemotronHost, port: nemotronPort, token: nemotronToken }),
+        }
+        if (existsSync(vadModel)) env.VOICE_VAD_MODEL = vadModel
+        return { program, args, env }
+      },
+      conversationEnded: async (input) => {
+        const endedToken = (input as { token?: string }).token
+        if (endedToken && endedToken !== conversationToken) return {}
+        conversationToken = ""
+        const speech = conversationSpeech
+        if (speech) {
+          speech.abort.abort(new Error("Conversa encerrada."))
+        }
+        return {}
+      },
       assistantTurn: async (input) => {
         const { sessionID, messageID } = input as { sessionID: string; messageID: string }
         const messages = await ctx.session.context({ sessionID })
@@ -251,6 +500,12 @@ export default Plugin.define({
         const nextWhisperGpu = next.stt.whisperGpu ?? null
         if (current.stt.provider === "whisper" && (next.stt.provider !== "whisper" || currentWhisperGpu !== nextWhisperGpu)) await stopRecordedStt()
         if (!next.enabled) {
+          conversationToken = ""
+          const speech = conversationSpeech
+          if (speech) {
+            speech.abort.abort(new Error("Conversa encerrada."))
+            await speech.done.catch(() => undefined)
+          }
           for (const entry of streams.values()) {
             clearTimeout(entry.timer)
             entry.abort.abort()
@@ -434,6 +689,12 @@ export default Plugin.define({
     return async () => {
       modelInstaller.dispose()
       await ttsGuidanceHook.dispose()
+      conversationToken = ""
+      const speech = conversationSpeech
+      if (speech) {
+        speech.abort.abort(new Error("Plugin encerrado."))
+        await speech.done.catch(() => undefined)
+      }
       void stopRecordedStt()
       void releaseLibra(libraOwner)
       server.close()

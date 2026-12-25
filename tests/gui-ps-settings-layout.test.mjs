@@ -68,6 +68,33 @@ test("model installation lives inside STT and TTS, never in a separate setup sec
   assert.equal(inside("list-tts", "nemotron"), 0)
 })
 
+test("Voice exposes a dedicated conversation model selector and saves its choice", () => {
+  const { tree, changes, render } = fixture("whisper")
+  let select
+  walk(tree, node => { if (node.props.key === "conversation-model-select") select = node.props })
+  assert.ok(select)
+  assert.equal(select.label, "Modelo da conversa")
+  select.onChange({ value: "provider/model" })
+  assert.equal(changes.at(-1).tts.conversationModel, "provider/model")
+  let selected
+  walk(render(), node => { if (node.props.key === "conversation-model-select") selected = node.props.value })
+  assert.equal(selected, "provider/model")
+})
+
+test("conversation model description sits above a full-width selector", () => {
+  const { tree } = fixture("nemotron")
+  let row
+  walk(tree, node => { if (node.props.key === "row-conversation-model") row = node })
+  assert.equal(row.type, "col")
+  assert.equal(row.props.w, "full")
+  assert.equal(row.children[0].props.w, "full")
+  assert.ok(row.children[0].children.every(child => child.type === "text"))
+  const select = row.children[1]
+  assert.equal(select.type, "select")
+  assert.equal(select.props.key, "conversation-model-select")
+  assert.equal(select.props.w, "full")
+})
+
 for (const provider of ["whisper", "nemotron", "openrouter", "groq", "local"]) {
   test(`only the selected local STT model offers installation (${provider})`, () => {
     const { tree } = fixture(provider)

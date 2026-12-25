@@ -5,8 +5,10 @@ export function createNemotronSession(rt: any, trace: (message: string) => void)
   let connection: any = null, output: any = null
   let idleReady: any = null, idleFailed: any = null
   let disposed = false, lifecycle = 0
+  let acquired = false
+  let rpcEndpoint: any = null
   let settingsKey = JSON.stringify(rt.settings.stt)
-  const enabled = () => !disposed && rt.settings.enabled && rt.settings.stt.provider === "nemotron"
+  const enabled = () => !disposed && rt.settings.enabled && (acquired || rt.settings.stt.provider === "nemotron")
   function retire(child: any) {
     child.Kill()
     const exit = child.WaitAsync().finally(() => { if (retiring === exit) retiring = null })
@@ -16,6 +18,7 @@ export function createNemotronSession(rt: any, trace: (message: string) => void)
   function invalidate(message: string) {
     lifecycle++
     output = null
+    rpcEndpoint = null
     idleFailed?.(new Error(message)); idleReady = null; idleFailed = null
     connection?.Disconnect()
     if (resident) retire(resident)
@@ -64,7 +67,10 @@ export function createNemotronSession(rt: any, trace: (message: string) => void)
           if (stream === "stderr") return
           try {
             const event = JSON.parse(line)
-            if (event.event === "ready") { readySeen = true; resolve(); idleReady?.(); idleReady = null; idleFailed = null }
+            if (event.event === "ready") {
+              if (event.rpc && typeof event.rpc === "object") rpcEndpoint = event.rpc
+              readySeen = true; resolve(); idleReady?.(); idleReady = null; idleFailed = null
+            }
             if (event.event === "error") {
               const error = new Error(event.message)
               reject(error); idleFailed?.(error); idleReady = null; idleFailed = null
@@ -78,7 +84,7 @@ export function createNemotronSession(rt: any, trace: (message: string) => void)
         })()
         void exit.then(() => {
           if (resident === child) {
-            resident = null; warm = null; connection?.Disconnect()
+            resident = null; warm = null; rpcEndpoint = null; connection?.Disconnect()
             idleFailed?.(new Error("O processo residente do Nemotron encerrou")); idleReady = null; idleFailed = null
           }
           reject(new Error("O processo residente do Nemotron encerrou"))
@@ -112,15 +118,30 @@ export function createNemotronSession(rt: any, trace: (message: string) => void)
       trace("worker did not acknowledge idle; restarting after exit")
       await retire(child)
       if (resident === child) {
-        connection?.Disconnect(); resident = null; warm = null
+        connection?.Disconnect(); resident = null; warm = null; rpcEndpoint = null
         idleFailed?.(new Error("O Nemotron não confirmou o encerramento da captura. Tente iniciar novamente."))
         idleReady = null; idleFailed = null
       }
       if (enabled()) void prepare().catch(() => {})
     })().catch((error) => trace(`idle recovery failed: ${String(error?.message || error)}`))
   }
+  async function acquire() {
+    if (disposed || !rt.settings.enabled) throw new Error("O plugin de voz está desativado.")
+    acquired = true
+    settingsKey = JSON.stringify(rt.settings.stt)
+    await prepare()
+    if (!rpcEndpoint) throw new Error("O Nemotron residente não expôs o serviço de reconhecimento compartilhado.")
+    return rpcEndpoint
+  }
+  async function waitIdle() {
+    try { await warm } catch { /* A failed worker is reported by prepare(). */ }
+  }
+  function releaseAcquired() {
+    acquired = false
+    if (!enabled()) invalidate("Conversa por voz encerrada")
+  }
   return {
-    prepare, release, syncSettings,
+    prepare, release, syncSettings, acquire, waitIdle, releaseAcquired,
     get resident() { return resident },
     set output(value: any) { output = value },
     cancel() { invalidate("Ditado cancelado") },

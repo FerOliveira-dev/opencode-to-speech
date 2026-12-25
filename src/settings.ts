@@ -175,6 +175,7 @@ export interface TtsSettings {
   libraSampleText: string
   /** CUDA device index for the local Libra worker; null uses the default GPU. */
   libraGpu: number | null
+  conversationModel: string
 }
 
 export interface VoiceSettings {
@@ -218,6 +219,7 @@ export const DEFAULT_SETTINGS: VoiceSettings = {
     libraGap: 0.3,
     libraSampleText: "Olá! A leitura em voz alta está funcionando.",
     libraGpu: null,
+    conversationModel: "",
   },
 }
 
@@ -286,6 +288,7 @@ export function normalizeSettings(value: unknown): VoiceSettings {
       libraGap: numeric(tts.libraGap, 0, 10, 0.3),
       libraSampleText: typeof tts.libraSampleText === "string" ? tts.libraSampleText.slice(0, 2000) : DEFAULT_SETTINGS.tts.libraSampleText,
       libraGpu: gpu(tts.libraGpu),
+      conversationModel: typeof tts.conversationModel === "string" ? tts.conversationModel.trim() : "",
     },
   }
 }

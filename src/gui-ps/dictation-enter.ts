@@ -3,8 +3,15 @@
 import type { Runtime } from "./core"
 import type { Dictation } from "./dictation/transports/recorded-audio"
 
-export function installDictationEnter(rt: Runtime, dictate: Dictation): void {
+export function installDictationEnter(rt: Runtime, dictate: Dictation, blocked?: () => boolean): void {
   const S = rt.S
+  const isBlocked = () => {
+    try {
+      return !!blocked?.()
+    } catch {
+      return false
+    }
+  }
   function available(): boolean {
     rt.sig.Version()
     try {
@@ -16,7 +23,7 @@ export function installDictationEnter(rt: Runtime, dictate: Dictation): void {
     }
   }
   function canDictate(): boolean {
-    if (!rt.settings.enabled || !dictate.target()) return false
+    if (isBlocked() || !rt.settings.enabled || !dictate.target()) return false
     try {
       if (dictate.state.phase === "recording") return dictate.state.target === dictate.target()
       if (dictate.state.phase !== "idle" || dictate.state.pending) return false

@@ -4,6 +4,7 @@
 import { LIBRA_VOICES, LIBRA_LANGUAGES, LIBRA_STYLE_OPTIONS, NEMOTRON_LANGUAGE_OPTIONS, type VoiceSettings } from "../settings"
 import { ui, errorMessage, base64ToBytes, type Runtime } from "./core"
 import { createModelInstallControls } from "./model-install"
+import { loadConversationModels } from "./conversation-model"
 
 const providerOptions = [
   { value: "whisper", label: "Whisper local (ditado gravado)" },
@@ -56,6 +57,8 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
   const state: any = {
     models: [] as { id: string; name: string; price?: string }[],
     voices: [] as { shortName: string; name: string; gender: string; locale: string }[],
+    conversationModels: [],
+    conversationModelError: "",
     loading: false,
     playingSample: false,
     micLevel: 0,
@@ -173,15 +176,19 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
     const rpc = (method: string, input: any, fallback: any) =>
       typeof rt.rpc === "function" ? rt.rpc(method, input).catch(() => fallback) : Promise.resolve(fallback)
     try {
-      const [modelResult, voiceResult, gpuResult] = await Promise.all([
+      const [modelResult, voiceResult, gpuResult, conversationResult] = await Promise.all([
         rpc("listModels", { provider: s().provider }, { models: [] }),
         rpc("listVoices", {}, { voices: [] }),
         rpc("listGpus", {}, { gpus: [] }),
+        loadConversationModels(S).then((models) => ({ models, error: "" }))
+          .catch((error) => ({ models: [], error: errorMessage(error) })),
       ])
       if (token !== state.loadToken) return
       state.models = (modelResult && modelResult.models) || []
       state.voices = (voiceResult && voiceResult.voices) || []
       state.gpus = (gpuResult && gpuResult.gpus) || []
+      state.conversationModels = conversationResult.models
+      state.conversationModelError = conversationResult.error
     } finally {
       if (token === state.loadToken) {
         state.loading = false
@@ -271,7 +278,7 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
     const editorsKey = Array.from(fields.values())
       .map((field) => field.editor.Version())
       .join(",")
-    return view.Memo("voice-settings", `${rt.sig.Version()}|${editorsKey}|${state.loading}|${state.playingSample}|${state.micActive}|${micWidth}|${state.micError}|${modelInstalls.key()}|${state.models.length}|${state.voices.length}|${state.gpus.length}`, () => {
+    return view.Memo("voice-settings", `${rt.sig.Version()}|${editorsKey}|${state.loading}|${state.playingSample}|${state.micActive}|${micWidth}|${state.micError}|${modelInstalls.key()}|${state.models.length}|${state.voices.length}|${state.gpus.length}|${state.conversationModels.length}|${state.conversationModelError}`, () => {
       const current = settings()
       const stt = s()
       const tts = t()
@@ -712,6 +719,22 @@ export function createSettingsPage(ctx: any, rt: Runtime) {
         [
           ui.col({ key: "voice-settings-col", w: "full", gap: 18 }, [
             ui.settingsList({ key: "list-enabled", title: "Plugin de voz" }, rowsEnabled),
+            ui.settingsList({ key: "list-conversation", title: "Conversa por voz" }, [
+              textRow("conversation-model", "Modelo da conversa",
+                state.conversationModelError || "Conversa por voz independente. Usa as ferramentas da sessão sem alterar o modelo do chat.",
+                ui.select({
+                  key: "conversation-model-select",
+                  label: "Modelo da conversa",
+                  value: tts.conversationModel || "",
+                  options: withCurrent([
+                    { value: "", label: "Modelo atual" },
+                    ...state.conversationModels.map(({ value, label }) => ({ value, label })),
+                  ], tts.conversationModel),
+                  disabled: !!state.loading,
+                  onChange: (event: any) => patchTts({ conversationModel: event.value }),
+                  w: "full",
+                })),
+            ]),
             ui.settingsList({ key: "list-stt", title: "Speech to Text (dictation)" }, rowsStt),
             ui.settingsList({ key: "list-tts", title: "Text to Speech" }, rowsTts),
           ]),

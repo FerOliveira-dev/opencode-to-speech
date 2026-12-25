@@ -17,6 +17,12 @@ export function createDictationController(rt: Runtime, recorded = createRecorded
     finish: (submit: boolean) => useStreaming() ? streaming.stop(submit) : recorded.finish(submit),
     discard: () => useStreaming() ? streaming.discard() : recorded.discard(),
     retry: () => useStreaming() ? streaming.toggle() : recorded.retry(),
+    suspendForConversation: () => {
+      if (recorded.active()) recorded.discard()
+      return streaming.suspendForConversation()
+    },
+    acquireNemotron: () => streaming.acquireResident(),
+    releaseConversation: () => streaming.releaseConversation(),
     dispose() { streaming.dispose(); recorded.dispose() },
   }
 }
