@@ -253,6 +253,8 @@ test("OpenCode package ships its setup files without a Git preparation build scr
   const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
   assert.ok(packageJson.files.includes("setup.sh"))
   assert.ok(packageJson.files.includes("tools/voice-setup-cli/install.py"))
+  assert.ok(packageJson.files.includes("tools/nemotron-local/*.wav"))
+  assert.ok(existsSync(new URL("../tools/nemotron-local/validation.wav", import.meta.url)))
   assert.equal(packageJson.exports["./gui-experimental"], "./gui/plugin.toml")
   assert.ok(existsSync(new URL("../gui/plugin.toml", import.meta.url)))
   assert.equal(packageJson.scripts.build, undefined)

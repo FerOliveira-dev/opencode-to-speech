@@ -45,6 +45,7 @@
     "tools/nemotron-local/*.json",
     "tools/nemotron-local/*.md",
     "tools/nemotron-local/*.txt",
+    "tools/nemotron-local/*.wav",
     "tools/voice-setup-cli/bin/voice-setup.js",
     "tools/voice-setup-cli/install.py",
     "tools/local-setup/owned-process.py",

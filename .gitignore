@@ -6,6 +6,7 @@ __pycache__/
 .env.*
 .venv/
 *.wav
+!tools/nemotron-local/validation.wav
 *.safetensors
 *.onnx
 tests/out/
