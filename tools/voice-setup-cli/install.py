@@ -28,6 +28,7 @@ LIBRA_REVISION = "2642632179db91866041ba1a90d0988705217a09"
 LIBRA_RELEASE_TAG = "libra-model-v1"
 LIBRA_RELEASE_URL = f"https://github.com/FerOliveira-dev/opencode-to-speech/releases/download/{LIBRA_RELEASE_TAG}"
 LIBRA_MANIFEST_SHA256 = "82b1a69ff893c21d0d4157ad3096e0981083df8d7a80b6e7b1793bf8e477cf01"
+LIBRA_TOKENIZERS_VERSION = "0.23.3"
 WHISPER_RELEASE_TAG = "whisper-model-v1"
 WHISPER_RELEASE_URL = f"https://github.com/FerOliveira-dev/opencode-to-speech/releases/download/{WHISPER_RELEASE_TAG}"
 WHISPER_MANIFEST_SHA256 = "a026451a6c3b97d6fd761bb85574dfd86543e559cdf02ab54cc11b7dcfdc2820"
@@ -262,7 +263,7 @@ def prepare_libra(base):
         run([str(python), "-m", "pip", "install", "--no-deps", str(source)])
     else:
         report("Reutilizando código local sem metadados de pacote; instalando dependências compatíveis")
-    dependencies = ["numpy>=1.24", "tokenizers>=0.20", "soundfile>=0.12"]
+    dependencies = ["numpy>=1.24", f"tokenizers=={LIBRA_TOKENIZERS_VERSION}", "soundfile>=0.12"]
     if backend == "mlx":
         dependencies.append("mlx>=0.29")
     run([str(python), "-m", "pip", "install", *dependencies])

@@ -133,6 +133,7 @@ class InstallerTest(unittest.TestCase):
             self.assertEqual(torch[0], str(base / "libra-tts/.venv/bin/python"))
             self.assertIn("https://download.pytorch.org/whl/cu128", torch)
             self.assertTrue(any("--no-deps" in command for command in commands))
+            self.assertTrue(any(f"tokenizers=={installer.LIBRA_TOKENIZERS_VERSION}" in command for command in commands))
             self.assertFalse(any("huggingface_hub" in part for command in commands for part in command))
             self.assertTrue(any("backend='cuda'" in part for command in commands for part in command))
             download.assert_called_once_with("libra", base / "libra-tts/model", installer.LIBRA_MODEL_FILES)
