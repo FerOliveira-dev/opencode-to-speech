@@ -1,8 +1,11 @@
 import importlib.util
+import os
 import sys
 import types
 import unittest
+from argparse import Namespace
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1] / "tools" / "conversation"
 
@@ -75,6 +78,18 @@ class SileroVoiceGateTest(unittest.TestCase):
         self.assertTrue(hasattr(worker, "SileroVoiceGate"))
         args = worker.parse_args(["--no-vad"])
         self.assertTrue(args.no_vad)
+
+    def test_live_worker_requires_vad_model_unless_explicitly_disabled(self):
+        sys.modules.pop("sherpa_onnx", None)
+        worker = load_worker()
+        live = worker.ConversationWorker.__new__(worker.ConversationWorker)
+        live.args = Namespace(no_vad=False)
+        live.mic = Namespace(rate=16000)
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "VAD Silero.*ausente"):
+                live._load_voice_gate()
+        live.args = Namespace(no_vad=True)
+        self.assertIsNone(live._load_voice_gate())
 
 
 if __name__ == "__main__":

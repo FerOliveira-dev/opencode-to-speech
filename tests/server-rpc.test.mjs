@@ -58,7 +58,7 @@ test("conversation endpoints reject missing credentials and non-POST requests", 
 })
 
 test("conversation shares resident endpoints, PCM framing and detailed STT, then revokes access", {
-  skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")),
+  skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")) || !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/silero_vad.onnx")),
 }, async () => {
   const speechCalls = []
   const sttCalls = []
@@ -77,6 +77,7 @@ test("conversation shares resident endpoints, PCM framing and detailed STT, then
   })
   const runtime = await handlers.conversationRuntime({ nemotron: { port: 12345, token: "resident" } }, call())
   assert.equal(JSON.parse(runtime.env.VOICE_NEMOTRON_RPC).token, "resident")
+  assert.equal(runtime.env.VOICE_VAD_MODEL, join(homedir(), ".local/share/opencode/voice-models/nemotron/silero_vad.onnx"))
   const post = (path, body) => fetch(`${runtime.env.VOICE_TTS_URL}${path}?token=${runtime.env.VOICE_CONVERSATION_TOKEN}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   })
@@ -105,7 +106,7 @@ test("conversation shares resident endpoints, PCM framing and detailed STT, then
 })
 
 test("conversation TTS delivers first PCM before synthesis finishes", {
-  skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")),
+  skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")) || !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/silero_vad.onnx")),
   timeout: 10000,
 }, async () => {
   let release
@@ -143,7 +144,7 @@ test("conversation TTS delivers first PCM before synthesis finishes", {
 
 for (const action of ["restart", "end"]) {
   test(`conversation ${action} does not wait for a cancelled Libra stream to drain`, {
-    skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")),
+    skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")) || !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/silero_vad.onnx")),
     timeout: 10000,
   }, async () => {
     let release
@@ -200,7 +201,7 @@ test("server setup registers the RPC contract and emits TTS guidance only when e
 })
 
 test("conversation runtime forwards menu volume including zero without amplification", {
-  skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")),
+  skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")) || !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/silero_vad.onnx")),
 }, async () => {
   let whisperStarts = 0
   const { handlers, state } = await fixture({ warmWhisper: async () => { whisperStarts++ } })
@@ -219,7 +220,7 @@ test("conversation runtime forwards menu volume including zero without amplifica
 })
 
 test("conversation runtime follows the independent model settings shown in the menu", {
-  skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")),
+  skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")) || !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/silero_vad.onnx")),
 }, async () => {
   const { handlers, state } = await fixture()
   for (const [provider, sttLanguage, ttsLanguage, expectedStt] of [
@@ -248,7 +249,7 @@ test("conversation runtime follows the independent model settings shown in the m
 })
 
 test("late cleanup of an old conversation cannot revoke a newer runtime", {
-  skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")),
+  skip: !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/.venv/bin/python")) || !existsSync(join(homedir(), ".local/share/opencode/voice-models/nemotron/silero_vad.onnx")),
 }, async () => {
   const { handlers } = await fixture()
   const input = { nemotron: { port: 12345, token: "resident" } }

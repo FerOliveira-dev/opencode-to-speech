@@ -436,13 +436,17 @@ export default Plugin.define({
         if (settings.tts.libraPace) args.push("--pace", settings.tts.libraPace)
         const baseUrl = `http://127.0.0.1:${port}`
         const vadModel = join(homedir(), ".local/share/opencode/voice-models/nemotron/silero_vad.onnx")
+        if (!existsSync(vadModel)) {
+          const message = "O VAD Silero da conversa por voz está ausente. Atualize o Nemotron pelo setup para usar o modo ao vivo (o ditado normal não precisa de VAD)."
+          return call.error("provider_error", message, { message })
+        }
         const env: Record<string, string> = {
           PYTHONUNBUFFERED: "1",
           VOICE_TTS_URL: baseUrl,
           VOICE_CONVERSATION_TOKEN: conversationToken,
           VOICE_NEMOTRON_RPC: JSON.stringify({ host: nemotronHost, port: nemotronPort, token: nemotronToken }),
+          VOICE_VAD_MODEL: vadModel,
         }
-        if (existsSync(vadModel)) env.VOICE_VAD_MODEL = vadModel
         return { program, args, env }
       },
       conversationEnded: async (input) => {

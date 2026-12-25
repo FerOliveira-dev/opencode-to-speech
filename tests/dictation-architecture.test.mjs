@@ -21,6 +21,14 @@ test("live conversation uses only resident Nemotron for transcription", () => {
   assert.doesNotMatch(worker, /self\.nemotron\.(?:finalize|cancel|start_stream)\(/)
 })
 
+test("Silero VAD belongs only to live conversation, never normal dictation", () => {
+  const live = readFileSync("tools/conversation/worker.py", "utf8")
+  const dictate = readFileSync("tools/nemotron-local/dictate.py", "utf8")
+  assert.match(live, /class SileroVoiceGate/)
+  assert.match(live, /VOICE_VAD_MODEL/)
+  assert.doesNotMatch(dictate, /sherpa_onnx|SileroVoiceGate|silero_vad|VOICE_VAD_MODEL/)
+})
+
 test("controller selects streaming only for Nemotron", async () => {
   const module = await runCommonJs({ entryPoints: ["src/stt/contracts.ts"] })
   assert.equal(module.dictationTransport("nemotron"), "streaming")

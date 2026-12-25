@@ -343,16 +343,22 @@ class SileroVoiceGate:
 
     O RMS sozinho abre a fala para qualquer som alto, como latidos. Este
     portão exige probabilidade de fala humana antes de abrir uma fala nova
-    ou acumular tempo para interromper a resposta. Sem o modelo, o worker
-    continua com o comportamento baseado só em RMS.
+    ou acumular tempo para interromper a resposta. O modo de conversa exige
+    este VAD; --no-vad existe apenas para diagnóstico explícito.
     """
 
     def __init__(self, model, sample_rate=16000, threshold=0.5,
                  min_speech_duration=0.2, min_silence_duration=0.25,
                  window_size=512):
         import sherpa_onnx
+        self._input_rate = int(sample_rate)
+        self._resampler = None
+        if self._input_rate != 16000:
+            import soxr
+            self._resampler = soxr.ResampleStream(
+                self._input_rate, 16000, 1, dtype="float32", quality="HQ")
         config = sherpa_onnx.VadModelConfig()
-        config.sample_rate = sample_rate
+        config.sample_rate = 16000
         config.debug = False
         config.silero_vad.model = model
         config.silero_vad.threshold = threshold
@@ -368,6 +374,8 @@ class SileroVoiceGate:
 
     def feed(self, block):
         samples = np.frombuffer(block, dtype="<i2").astype(np.float32) / 32768.0
+        if self._resampler is not None:
+            samples = self._resampler.resample_chunk(samples)
         for start in range(0, len(samples), self._window):
             self._detector.accept_waveform(samples[start:start + self._window])
         speech = bool(self._detector.is_speech_detected())
@@ -640,18 +648,15 @@ class ConversationWorker:
             return None
         model = os.environ.get("VOICE_VAD_MODEL")
         if not model or not os.path.isfile(model):
-            log("Detecção de voz indisponível (modelo Silero ausente); usando apenas RMS.")
-            return None
-        if self.mic.rate != 16000:
-            log(f"Detecção de voz desativada: taxa {self.mic.rate} Hz não suportada.")
-            return None
+            raise RuntimeError(
+                "O VAD Silero da conversa por voz está ausente. "
+                "Atualize o Nemotron pelo setup para usar o modo ao vivo.")
         try:
             gate = SileroVoiceGate(model, sample_rate=self.mic.rate)
             log("Detecção de voz ativa (Silero VAD).")
             return gate
         except Exception as error:
-            log(f"Detecção de voz indisponível ({error}); usando apenas RMS.")
-            return None
+            raise RuntimeError(f"Não foi possível iniciar o VAD Silero: {error}") from error
 
     def _command_reader(self):
         try:

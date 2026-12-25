@@ -68,6 +68,10 @@ NEMOTRON_TORCH_CUDA_INDEX = "https://download.pytorch.org/whl/cu128"
 NEMOTRON_LEGACY_NOTICE_SHA256 = "fe71c21392e4cc9ea3a78e19ddfd3474f9c29cad51b8a09797e1652e0cc485d3"
 NEMOTRON_TOKENIZERS_VERSION = "0.23.3"
 NEMOTRON_SOXR_VERSION = "0.5.0.post1"
+SILERO_VAD_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+SILERO_VAD_SHA256 = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+SILERO_VAD_BYTES = 643854
+SHERPA_ONNX_VERSION = "2.0.4"
 SOUNDDEVICE_VERSION = "0.5.6"
 WHISPER_RUNTIME_VERSION = "0.0.12"
 WHISPER_RUNTIME_URL = f"https://github.com/OpenWhispr/whisper.cpp/releases/download/{WHISPER_RUNTIME_VERSION}"
@@ -524,6 +528,8 @@ def prepare_nemotron(base):
     directory = base / "nemotron"
     directory.mkdir(parents=True, exist_ok=True)
     model = install_nemotron_model(directory)
+    # Silero VAD is used only by the live voice conversation, not normal dictation.
+    verified_download(SILERO_VAD_URL, directory / "silero_vad.onnx", SILERO_VAD_SHA256, SILERO_VAD_BYTES)
     python = directory / ".venv/bin/python"
     if not python.exists():
         if (directory / ".venv").exists():
@@ -545,7 +551,8 @@ def prepare_nemotron(base):
          f"tokenizers=={NEMOTRON_TOKENIZERS_VERSION}",
          "safetensors>=0.4",
          f"sounddevice=={SOUNDDEVICE_VERSION}", "numpy>=1.24",
-         f"soxr=={NEMOTRON_SOXR_VERSION}"])
+         f"soxr=={NEMOTRON_SOXR_VERSION}",
+         f"sherpa-onnx=={SHERPA_ONNX_VERSION}"])
     # Importing validates the audio dependency without opening the microphone.
     try:
         run([str(python), "-c", "import sounddevice"])

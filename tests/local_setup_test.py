@@ -539,20 +539,22 @@ class InstallerTest(unittest.TestCase):
             self.assertEqual(json.loads((base / "stt.json").read_text()), {"provider": "whisper"})
 
     def test_nemotron_mac_installs_transformers_and_cpu_runtime(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(installer, "check_nemotron_platform"), patch.object(installer.platform, "system", return_value="Darwin"), patch.object(installer.platform, "machine", return_value="arm64"), patch.object(installer, "check_cuda") as check_cuda, patch.object(installer, "install_nemotron_model") as install, patch.object(installer, "run") as run:
+        with tempfile.TemporaryDirectory() as directory, patch.object(installer, "check_nemotron_platform"), patch.object(installer.platform, "system", return_value="Darwin"), patch.object(installer.platform, "machine", return_value="arm64"), patch.object(installer, "check_cuda") as check_cuda, patch.object(installer, "install_nemotron_model") as install, patch.object(installer, "verified_download") as download, patch.object(installer, "run") as run:
             base = Path(directory)
             install.return_value = base / "nemotron" / installer.NEMOTRON_MODEL
             installer.prepare_nemotron(base)
             check_cuda.assert_not_called()
             install.assert_called_once_with(base / "nemotron")
+            download.assert_called_once_with(
+                installer.SILERO_VAD_URL, base / "nemotron/silero_vad.onnx",
+                installer.SILERO_VAD_SHA256, installer.SILERO_VAD_BYTES)
             commands = [call.args[0] for call in run.call_args_list]
             self.assertTrue(any(f"torch=={installer.NEMOTRON_TORCH_VERSION}" in command for command in commands))
             self.assertTrue(any(f"transformers=={installer.NEMOTRON_TRANSFORMERS_VERSION}" in command for command in commands))
             self.assertTrue(any(f"sounddevice=={installer.SOUNDDEVICE_VERSION}" in command for command in commands))
             self.assertTrue(any(f"tokenizers=={installer.NEMOTRON_TOKENIZERS_VERSION}" in command for command in commands))
-            self.assertFalse(any("onnxruntime" in " ".join(command) for command in commands))
+            self.assertTrue(any(f"sherpa-onnx=={installer.SHERPA_ONNX_VERSION}" in command for command in commands))
             self.assertFalse(any("whisper" in " ".join(command) for command in commands))
-            self.assertFalse(any("sherpa-onnx" in " ".join(command) for command in commands))
             self.assertFalse(any("nvidia-" in part for command in commands for part in command))
             self.assertEqual(commands[-1][0], str(base / "nemotron/.venv/bin/python"))
             self.assertTrue(commands[-1][1].endswith("/nemotron-local/validate.py"))
@@ -564,7 +566,7 @@ class InstallerTest(unittest.TestCase):
             self.assertEqual(capture["model"], installer.NEMOTRON_MODEL)
 
     def test_nemotron_linux_installs_torch_cuda_and_validates_official_checkpoint(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(installer, "check_nemotron_platform"), patch.object(installer.platform, "system", return_value="Linux"), patch.object(installer.platform, "machine", return_value="x86_64"), patch.object(installer, "check_cuda") as check_cuda, patch.object(installer, "install_nemotron_model") as install, patch.object(installer, "run") as run:
+        with tempfile.TemporaryDirectory() as directory, patch.object(installer, "check_nemotron_platform"), patch.object(installer.platform, "system", return_value="Linux"), patch.object(installer.platform, "machine", return_value="x86_64"), patch.object(installer, "check_cuda") as check_cuda, patch.object(installer, "install_nemotron_model") as install, patch.object(installer, "verified_download") as download, patch.object(installer, "run") as run:
             base = Path(directory)
             install.return_value = base / "nemotron" / installer.NEMOTRON_MODEL
             (base / "nemotron/.venv/bin").mkdir(parents=True)
@@ -575,13 +577,16 @@ class InstallerTest(unittest.TestCase):
             installer.prepare_nemotron(base)
             check_cuda.assert_called_once_with()
             install.assert_called_once_with(base / "nemotron")
+            download.assert_called_once_with(
+                installer.SILERO_VAD_URL, base / "nemotron/silero_vad.onnx",
+                installer.SILERO_VAD_SHA256, installer.SILERO_VAD_BYTES)
             commands = [call.args[0] for call in run.call_args_list]
             self.assertTrue(any(f"torch=={installer.NEMOTRON_TORCH_VERSION}" in command for command in commands))
             self.assertTrue(any(installer.NEMOTRON_TORCH_CUDA_INDEX in command for command in commands))
             self.assertTrue(any(f"transformers=={installer.NEMOTRON_TRANSFORMERS_VERSION}" in command for command in commands))
             self.assertTrue(any(f"tokenizers=={installer.NEMOTRON_TOKENIZERS_VERSION}" in command for command in commands))
             self.assertTrue(any(f"soxr=={installer.NEMOTRON_SOXR_VERSION}" in command for command in commands))
-            self.assertFalse(any("sherpa-onnx" in "\n".join(command) for command in commands))
+            self.assertTrue(any(f"sherpa-onnx=={installer.SHERPA_ONNX_VERSION}" in command for command in commands))
             self.assertFalse(any("onnxruntime-gpu" in "\n".join(command) for command in commands))
             expected_libraries = installer.os.pathsep.join([
                 str(nvidia / "cublas/lib"), str(nvidia / "cudnn/lib"),
