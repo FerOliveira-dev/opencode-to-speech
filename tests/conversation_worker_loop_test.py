@@ -534,6 +534,25 @@ class WorkerLoopRecoveryTest(unittest.TestCase):
         self.assertEqual(mod.classify_echo([-39.0] * 20, -40.0, 6.0), "high")
         self.assertIsNone(mod.classify_echo([-41.0] * 5, -40.0, 6.0))
 
+    def test_without_vad_gate_silence_commits_the_spoken_turn(self):
+        mod = load_worker()
+        events = []
+        mod.emit = lambda event, **payload: events.append((event, payload))
+        loud = loud_block()
+        quiet = bytes(1024)
+        blocks = [loud] * 2 + [quiet] * 8
+        nemotron = FakeNemotron()
+        nemotron.feed = lambda block: "Bom dia, tudo bem." if block == loud else "Bom dia, tudo bem."
+        worker = make_worker(
+            mod, FakeMic(blocks, sleep=0.002), FakePlayer(busy=False, idle=True), nemotron,
+            gate=None, assistant_active=False)
+        worker.args.silence_ms = 64
+        run_loop(worker, seconds=0.3)
+        delivered = [payload["text"] for event, payload in events if event == "user"]
+        self.assertEqual(delivered, ["Bom dia, tudo bem."])
+        self.assertEqual(nemotron.starts, 1)
+        self.assertEqual(getattr(nemotron, "finalizes", 0), 0)
+
     def test_vad_flicker_during_speech_does_not_cut_utterance(self):
         mod = load_worker()
         nemotron = FakeNemotron()

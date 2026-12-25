@@ -889,8 +889,7 @@ class ConversationWorker:
             # enquanto blocos de voz ainda estavam na fila.
             audio_clock += duration
             # Voice detection gates opening/interruption; RMS still decides
-            # energy. Without a gate, every loud block counts as voice.
-            voice_now = self.voice_gate.feed(block) if self.voice_gate is not None else True
+            # energy.
             level = rms_db(block)
             effective_threshold = threshold
             if self.assistant_active:
@@ -912,6 +911,9 @@ class ConversationWorker:
             else:
                 play_levels.clear()
             loud = level >= effective_threshold
+            # Without a VAD model, RMS loudness is the only available speech
+            # evidence; quiet blocks must still expire the end-of-turn timer.
+            voice_now = self.voice_gate.feed(block) if self.voice_gate is not None else loud
 
             if initiative_enabled and not self.assistant_active and (user_active or loud):
                 idle_since = now
