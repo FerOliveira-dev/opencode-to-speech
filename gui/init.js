@@ -3701,7 +3701,18 @@ Responda somente com UM objeto JSON, sem markdown, em um destes formatos:
 {"action":"read_voice_history","query":"assunto ou palavras da conversa que precisa recuperar"}
 {"action":"delegate","task":"Pedido concreto ao agente maior.","say":"Confirma\xE7\xE3o breve."}
 {"action":"interrupt","say":"Interrompi a execu\xE7\xE3o."}
-Use delegate apenas quando o usu\xE1rio pedir uma a\xE7\xE3o. Para conversar, use speak.
+Use delegate quando o usu\xE1rio pedir uma a\xE7\xE3o ou quando precisar consultar o
+projeto, arquivos, git, commits, comandos ou hist\xF3rico de atividades da sess\xE3o
+que n\xE3o esteja expl\xEDcito no sessionContext. Para conversar, use speak.
+speak \xE9 SOMENTE para uma resposta final j\xE1 confirmada. Nunca use speak para
+anunciar ou prometer uma a\xE7\xE3o futura ("vou verificar", "vou consultar", "vou
+pesquisar", "vou pedir", "deixa eu verificar", "vou olhar"). Se ainda falta
+informa\xE7\xE3o, escolha agora a a\xE7\xE3o que busca o dado: read_voice_history para a
+conversa falada salva, read_session para ampliar as mensagens do chat ou
+delegate para o agente maior. Se read_session ou read_voice_history n\xE3o
+trouxerem a resposta, n\xE3o responda que vai verificar: use delegate.
+Exemplo: "O que foi feito no projeto?" ->
+{"action":"delegate","task":"Verifique e resuma o que foi feito recentemente no projeto, incluindo altera\xE7\xF5es de c\xF3digo, arquivos, comandos e o hist\xF3rico dispon\xEDvel.","say":"Vou verificar isso na sess\xE3o."}
 Se o usu\xE1rio pedir para ler, contar ou resumir um resultado j\xE1 presente na
 sess\xE3o (por exemplo, as not\xEDcias pesquisadas), use speak com o conte\xFAdo real.
 Voc\xEA pode ler as mensagens da sess\xE3o recebidas em sessionContext; n\xE3o diga
@@ -3740,6 +3751,7 @@ function parseVoiceCommand(text) {
   const query = typeof value.query === "string" ? value.query.trim().slice(0, 2e3) : "";
   return { action: value.action, say, task: task2, query };
 }
+var FUTURE_ACTION = /\b(?:vou|irei|vamos|deixa\s+(?:eu|que\s+eu)|deixa-me)\s+(?:[\p{L}]+\s+){0,3}(?:verificar|checar|conferir|consultar|olhar|ver|pesquisar|buscar|procurar|averiguar|investigar|analisar|revisar|ler|pedir|solicitar|executar|rodar|testar|corrigir|ajustar|alterar|abrir|listar|mostrar)\b/iu;
 function createVoiceDirector(options) {
   let generation = 0;
   const history = (options.history ?? []).map(({ role, text }) => ({ role, text }));
@@ -3808,6 +3820,21 @@ function createVoiceDirector(options) {
             continue;
           }
           const fallback = "N\xE3o consegui preparar essa resposta. Pode tentar de novo?";
+          remember("voice", fallback);
+          options.speak(fallback, true);
+          return;
+        }
+        if (command.action === "speak" && FUTURE_ACTION.test(command.say)) {
+          if (!repaired) {
+            repaired = true;
+            formatRepair = {
+              rejectedResponse: response.slice(0, 4e3),
+              instruction: "A resposta anterior apenas prometeu uma a\xE7\xE3o futura em speak, mas nada foi consultado ou executado. N\xE3o use speak para dizer que vai verificar. Se falta informa\xE7\xE3o da conversa falada, use read_voice_history; se falta contexto do chat, use read_session; se precisa consultar projeto, arquivos, git, comandos ou executar algo, responda com delegate e uma task concreta. S\xF3 use speak para uma resposta final j\xE1 confirmada."
+            };
+            step--;
+            continue;
+          }
+          const fallback = "N\xE3o consegui executar essa a\xE7\xE3o agora. Pode repetir o pedido?";
           remember("voice", fallback);
           options.speak(fallback, true);
           return;

@@ -55,6 +55,36 @@ test("voice delegates tools and action execution to the main session agent", asy
   ])
 })
 
+test("promise-only speech is repaired into a real delegation", async () => {
+  const f = fixture([
+    '{"action":"speak","say":"Entendi, você quer saber sobre as últimas alterações do projeto. Vou verificar o histórico de atividades para você."}',
+    '{"action":"delegate","task":"Verifique e resuma o que foi feito recentemente no projeto.","say":"Vou verificar isso na sessão."}',
+  ])
+  await f.director.respond("O que foi feito no projeto?")
+  const generated = f.calls.filter(([kind]) => kind === "generate")
+  assert.equal(generated.length, 2)
+  assert.match(generated[0][1], /O que foi feito no projeto\?/)
+  assert.match(generated[0][1], /"action":"delegate"/)
+  const repair = JSON.parse(generated[1][1].split("\nDados da conversa:\n")[1])
+  assert.match(repair.formatRepair.instruction, /delegate/)
+  assert.deepEqual(f.calls.slice(-2), [
+    ["delegate", "Verifique e resuma o que foi feito recentemente no projeto."],
+    ["speak", "Vou verificar isso na sessão.", true],
+  ])
+  assert.equal(f.calls.some(([kind, text]) => kind === "speak" && /Vou verificar o histórico/.test(String(text))), false)
+})
+
+test("repeated future promises never claim an action was scheduled without acting", async () => {
+  const f = fixture([
+    '{"action":"speak","say":"Vou verificar o histórico para você."}',
+    '{"action":"speak","say":"Já vou consultar isso."}',
+  ])
+  await f.director.respond("O que foi feito no projeto?")
+  assert.equal(f.calls.filter(([kind]) => kind === "generate").length, 2)
+  assert.equal(f.calls.some(([kind]) => kind === "delegate"), false)
+  assert.deepEqual(f.calls.at(-1), ["speak", "Não consegui executar essa ação agora. Pode repetir o pedido?", true])
+})
+
 test("controller instructions expose delegation instead of claiming tools are unavailable", async () => {
   const f = fixture(['{"action":"delegate","task":"Pesquise as notícias atuais com fontes.","say":"Vou pesquisar pela sessão."}'])
   await f.director.respond("Quais são as notícias de hoje?")
