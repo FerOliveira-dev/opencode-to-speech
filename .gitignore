@@ -1,0 +1,6 @@
+node_modules/
+.test-build-cache/
+__pycache__/
+*.pyc
+.DS_Store
+docs/*
