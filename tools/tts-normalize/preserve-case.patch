@@ -1,0 +1,38 @@
+diff --git a/crates/tts-normalize/src/lib.rs b/crates/tts-normalize/src/lib.rs
+index 83c9fc8..1a6312f 100644
+--- a/crates/tts-normalize/src/lib.rs
++++ b/crates/tts-normalize/src/lib.rs
+@@ -1,5 +1,5 @@
+ //! Text normalization for text-to-speech: numbers, dates, times, amounts and abbreviations
+-//! written out as words in the text's language, and words in capitals written as normal text,
++//! written out as words in the text's language, preserving the casing of unchanged words,
+ //! since a TTS model reads text as written ("1965", "12h30", "2,5 %", "JÉSUS EST LE SEIGNEUR").
+ //!
+ //! It only rewrites what it recognizes, and leaves any token it is unsure of exactly as written:
+@@ -18,7 +18,6 @@
+ 
+ #![warn(missing_docs, unreachable_pub)]
+ 
+-mod case;
+ mod lang;
+ mod language;
+ 
+@@ -29,7 +28,7 @@ struct ReadmeExamples;
+ use language::{AbbreviationKind, Currency, Data, Language, UNIT_SYMBOLS};
+ use std::borrow::Cow;
+ 
+-/// The text with its words in capitals as normal text and its numbers, dates, times, amounts and
++/// The text with its original word casing and its numbers, dates, times, amounts and
+ /// abbreviations as words in `language`, a code matched on its base (`"fr"`, `"fr-FR"`, `"FR"`,
+ /// `"swh"`). The text is borrowed back when nothing changes, which includes every language
+ /// without a normalizer.
+@@ -37,8 +36,7 @@ pub fn normalize<'a>(text: &'a str, language: &str) -> Cow<'a, str> {
+     let Some(lang) = lang::get(language).map(|entry| entry.language) else {
+         return Cow::Borrowed(text);
+     };
+-    let restored = case::restore(text, lang);
+-    let chars: Vec<char> = restored.chars().collect();
++    let chars: Vec<char> = text.chars().collect();
+     let mut scanner = Scanner {
+         lang,
+         data: lang.data(),

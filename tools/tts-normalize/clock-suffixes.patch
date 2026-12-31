@@ -1,0 +1,78 @@
+diff --git a/crates/tts-normalize/src/lang/pt.rs b/crates/tts-normalize/src/lang/pt.rs
+--- a/crates/tts-normalize/src/lang/pt.rs
++++ b/crates/tts-normalize/src/lang/pt.rs
+@@ -532,6 +532,10 @@
+         self.clock_time(hours, minutes, seconds)
+     }
+ 
++    fn time_suffixes(&self) -> Option<(&'static str, &'static [&'static str])> {
++        Some(("min", &["sec", "s"]))
++    }
++
+     fn date(&self, day: u64, month: u64, year: &str, _: &str) -> Option<String> {
+         let name = self.month_name(month)?;
+         let day = if day == 1 {
+diff --git a/crates/tts-normalize/src/language.rs b/crates/tts-normalize/src/language.rs
+--- a/crates/tts-normalize/src/language.rs
++++ b/crates/tts-normalize/src/language.rs
+@@ -487,6 +487,11 @@
+         None
+     }
+ 
++    /// Optional minute and second suffixes in the language's explicit clock notation.
++    fn time_suffixes(&self) -> Option<(&'static str, &'static [&'static str])> {
++        None
++    }
++
+     /// A date written with digits; `previous` is the word before it.
+     fn date(&self, day: u64, month: u64, year: &str, previous: &str) -> Option<String> {
+         let _ = (day, month, year, previous);
+diff --git a/crates/tts-normalize/src/lib.rs b/crates/tts-normalize/src/lib.rs
+--- a/crates/tts-normalize/src/lib.rs
++++ b/crates/tts-normalize/src/lib.rs
+@@ -872,16 +872,37 @@
+             return None;
+         }
+         let mut end = end;
+-        let mut spoken = if self.char(end) == Some(':') && self.digit(end + 1) {
+-            let seconds = self.digits_at(end + 1);
+-            let s: u64 = seconds.parse().ok()?;
+-            if seconds.len() != 2 || s > 59 {
++        let mut seconds = None;
++        if hours_word
++            && let Some((minute_suffix, second_suffixes)) = self.lang.time_suffixes()
++            && self.starts_with(end, minute_suffix)
++        {
++            end += minute_suffix.chars().count();
++            if self.digit(end) {
++                let digits = self.digits_at(end);
++                let s: u64 = digits.parse().ok()?;
++                if digits.len() > 2 || s > 59 {
++                    return None;
++                }
++                end += digits.len();
++                let suffix = second_suffixes
++                    .iter()
++                    .find(|suffix| self.starts_with(end, suffix))?;
++                end += suffix.chars().count();
++                seconds = Some(s);
++            }
++        } else if self.char(end) == Some(':') && self.digit(end + 1) {
++            let digits = self.digits_at(end + 1);
++            let s: u64 = digits.parse().ok()?;
++            if digits.len() != 2 || s > 59 {
+                 return None;
+             }
+-            end += 1 + seconds.len();
+-            self.lang.time_with_seconds(h, m, s)?
+-        } else {
+-            self.lang.time(h, m, hours_word)?
++            end += 1 + digits.len();
++            seconds = Some(s);
++        }
++        let mut spoken = match seconds {
++            Some(s) => self.lang.time_with_seconds(h, m, s)?,
++            None => self.lang.time(h, m, hours_word)?,
+         };
+         let hour_word = self.data.hour_word_after;
+         if !hour_word.is_empty() && self.next_word(end) == hour_word {
